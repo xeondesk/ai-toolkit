@@ -81,6 +81,10 @@ describe('Google provider conformance', () => {
     {
       languageModel: {
         model: () => provider.chat('gemini-1.5-pro'),
+        withFetch: fetch =>
+          createGoogleGenerativeAI({ apiKey: 'test-api-key', fetch }).chat(
+            'gemini-1.5-pro',
+          ),
         supportsStreaming: true,
         supportsToolCalling: true,
         supportsUsage: true,

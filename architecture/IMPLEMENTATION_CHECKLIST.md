@@ -121,7 +121,7 @@ Turn the AI TOOLKIT monorepo into a coherent platform architecture with explicit
   - ID generation and general utilities
 - [x] Clarify the boundary between `@ai-toolkit/runtime`, `ai-toolkit`, and `@ai-toolkit/provider-utils` (see `PROVIDER_UTILS_AUDIT.md` boundary clarification section)
 - [x] Ensure `@ai-toolkit/runtime` has no Node.js builtin dependencies (verify via `validate-structure`) — passes, no violations
-- [ ] Standardize provider lifecycle: discovery, auth, request mapping, response mapping, streaming, telemetry, error handling
+- [x] Standardize provider lifecycle: discovery, auth, request mapping, response mapping, streaming, telemetry, error handling — lifecycle contract in `@ai-toolkit/provider/src/lifecycle/` (`ProviderLifecycleDescriptor`, `createProviderLifecycle`, `createProviderRegistry`, `resolveProviderAuth`, `classifyProviderError`, `instrumentProviderModel`); auth fails closed with `ProviderAuthenticationError`, error instances register their marker symbols so `isInstance` works; pilot descriptors `openaiLifecycle`, `anthropicLifecycle`, `amazonBedrockLifecycle` are verified by `runProviderLifecycleConformanceTests` in `@ai-toolkit/provider/conformance`
 - [x] Document which `@ai-toolkit/provider-utils` utilities are public vs internal
 - [x] Migrate schema type definitions to `@ai-toolkit/provider` (Foundation) — reduces `mcp:runtime` exception (MCP now imports `FlexibleSchema` from Foundation)
 

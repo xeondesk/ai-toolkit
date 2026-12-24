@@ -8,6 +8,7 @@ export * from './image-model/index';
 export * from './image-model-middleware/index';
 export * from './json-value/index';
 export * from './language-model/index';
+export * from './lifecycle/index';
 export * from './language-model-middleware/index';
 export * from './provider/index';
 export * from './realtime-model/v4/index';

@@ -3,6 +3,10 @@ export {
   runEmbeddingModelConformanceTests,
   runImageModelConformanceTests,
   runLanguageModelConformanceTests,
+  runRerankingModelConformanceTests,
+  runSpeechModelConformanceTests,
+  runTranscriptionModelConformanceTests,
+  runVideoModelConformanceTests,
 } from './conformance-tests';
 export {
   authenticationErrorResponse,
@@ -14,6 +18,8 @@ export {
   streamingChatResponse,
   usageResponse,
 } from './mock-responses';
+export { runProviderLifecycleConformanceTests } from './provider-lifecycle';
+export type { ProviderLifecycleConformanceOptions } from './provider-lifecycle';
 export type {
   ConformanceContext,
   ConformanceResult,
@@ -22,9 +28,15 @@ export type {
   EmbeddingModelConformanceConfig,
   ImageModelConformanceConfig,
   LanguageModelConformanceConfig,
+  ProviderFetch,
   RerankingModelConformanceConfig,
   SpeechModelConformanceConfig,
   TestEmbeddingModelFn,
   TestLanguageModelFn,
+  TestRerankingModelFn,
+  TestSpeechModelFn,
+  TestTranscriptionModelFn,
+  TestVideoModelFn,
   TranscriptionModelConformanceConfig,
+  VideoModelConformanceConfig,
 } from './types';

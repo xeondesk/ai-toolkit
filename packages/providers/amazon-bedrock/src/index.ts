@@ -6,5 +6,6 @@ export type {
   AmazonBedrockProviderSettings,
 } from './bedrock-provider';
 export { bedrock, createAmazonBedrock } from './bedrock-provider';
+export { amazonBedrockLifecycle } from './lifecycle';
 export type { BedrockRerankingOptions } from './reranking/bedrock-reranking-options';
 export { VERSION } from './version';

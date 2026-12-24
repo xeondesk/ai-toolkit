@@ -6,6 +6,9 @@ import type { SpeechModelV3 } from '../speech-model/v3/speech-model-v3';
 import type { TranscriptionModelV3 } from '../transcription-model/v3/transcription-model-v3';
 import type { VideoModelV3 } from '../video-model/v3/video-model-v3';
 
+/** Fetch-compatible function accepted by provider factories. */
+export type ProviderFetch = (input: any, init?: any) => Promise<Response>;
+
 export type TestLanguageModelFn = () => LanguageModelV3;
 export type TestEmbeddingModelFn = () => EmbeddingModelV3;
 export type TestImageModelFn = () => ImageModelV3;
@@ -24,6 +27,12 @@ export interface ConformanceTestOptions {
 export interface LanguageModelConformanceConfig {
   model: TestLanguageModelFn;
   options?: ConformanceTestOptions;
+  /**
+   * Builds the same language model with a custom fetch implementation. Used
+   * for transport conformance checks (authentication errors, rate limits,
+   * abort propagation). When omitted those checks are reported as skipped.
+   */
+  withFetch?: (fetch: ProviderFetch) => LanguageModelV3;
   /** Whether the provider supports streaming */
   supportsStreaming?: boolean;
   /** Whether the provider supports tool calling */
@@ -32,6 +41,8 @@ export interface LanguageModelConformanceConfig {
   supportsStructuredOutput?: boolean;
   /** Whether the provider supports usage reporting */
   supportsUsage?: boolean;
+  /** Whether the provider forwards `AbortSignal` to fetch (default: true) */
+  supportsAbortSignal?: boolean;
 }
 
 export interface EmbeddingModelConformanceConfig {
@@ -61,6 +72,11 @@ export interface RerankingModelConformanceConfig {
   options?: ConformanceTestOptions;
 }
 
+export interface VideoModelConformanceConfig {
+  model: TestVideoModelFn;
+  options?: ConformanceTestOptions;
+}
+
 export interface ConformanceTestSet {
   languageModel?: LanguageModelConformanceConfig;
   embeddingModel?: EmbeddingModelConformanceConfig;
@@ -68,6 +84,7 @@ export interface ConformanceTestSet {
   speechModel?: SpeechModelConformanceConfig;
   transcriptionModel?: TranscriptionModelConformanceConfig;
   rerankingModel?: RerankingModelConformanceConfig;
+  videoModel?: VideoModelConformanceConfig;
 }
 
 export interface ConformanceResult {
