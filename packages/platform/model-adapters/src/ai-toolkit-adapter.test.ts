@@ -166,6 +166,42 @@ describe('createAiToolkitModelPort', () => {
     });
   });
 
+  it('forwards the request traceparent to the provider as a header', async () => {
+    let seenHeaders: Record<string, string | undefined> | undefined;
+    const model: LanguageModelV3 = {
+      ...stubModel([{ type: 'text', text: 'ok' }], 'stop'),
+      async doGenerate(options) {
+        seenHeaders = options.headers;
+        return {
+          content: [{ type: 'text', text: 'ok' }],
+          finishReason: { unified: 'stop', raw: undefined },
+          usage: {
+            inputTokens: {
+              total: 1,
+              noCache: 1,
+              cacheRead: undefined,
+              cacheWrite: undefined,
+            },
+            outputTokens: { total: 1, text: 1, reasoning: undefined },
+          },
+          warnings: [],
+        } as never;
+      },
+    };
+    const port = createAiToolkitModelPort({ model });
+    const traceparent =
+      '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+    await port.generate(
+      { ...baseRequest, traceparent },
+      new AbortController().signal,
+    );
+    expect(seenHeaders).toEqual({ traceparent });
+
+    seenHeaders = { stale: 'value' };
+    await port.generate(baseRequest, new AbortController().signal);
+    expect(seenHeaders).toBeUndefined();
+  });
+
   it('preserves unknown tool names for the policy broker to reject', async () => {
     const port = createAiToolkitModelPort({
       model: stubModel(

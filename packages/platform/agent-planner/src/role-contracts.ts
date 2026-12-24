@@ -1,4 +1,8 @@
-import type { AgentOutcome, AgentUsage } from '@ai-toolkit/platform-contracts';
+import type {
+  AgentOutcome,
+  AgentUsage,
+  TraceCallRecord,
+} from '@ai-toolkit/platform-contracts';
 import type { AgentRole, PlanStep, PlanStepKind } from './types';
 
 /**
@@ -168,6 +172,13 @@ export interface AgentRunRecord {
   status: string;
   /** Token/call/cost usage reported by the agent runtime (Phase 6 usage). */
   usage?: AgentUsage;
+  /** W3C traceparent of the agent-run span (canonical task trace). */
+  traceparent?: string;
+  startedAt?: string;
+  endedAt?: string;
+  durationMs?: number;
+  /** Model-call and tool-call child spans captured by the runtime. */
+  spans?: TraceCallRecord[];
 }
 
 /** Content of the `agent-runs` artifact: every step outcome of one plan

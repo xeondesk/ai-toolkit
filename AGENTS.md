@@ -336,7 +336,29 @@ scan;`ScanReport.drift` counts drift-derived recs.
   also surfaces Phase 7 intelligence: a Recommendations panel (evidence,
   dismiss/act decisions) and a Memories panel (revalidate/retract), plus
   Phase 6 Project policies (edit/clear guardrails and quotas) and Usage report
-  panels backed by `/v1/policies` and `/v1/usage`.
+  panels backed by `/v1/policies` and `/v1/usage`, plus a Task trace panel
+  backed by `/v1/tasks/:id/trace?projectId=`.
+- Task tracing + canonical trace model (Phase 6 observability): every task
+  gets a W3C trace root on `submitTask` (`traceId`/`spanId`/`parentSpanId` on
+  event envelopes; `resolveTraceRoot` in `@ai-toolkit/platform-contracts`
+  falls back deterministically for legacy tasks). The worker derives a
+  per-agent-run `assignment.traceparent` span (`deriveSpanId('agent-run',
+planId, repairCycle, stepId)`), the agent runtime creates child spans for
+  each model call and policy-checked tool call (`model_call`/`model_result`/
+  `tool_request`/`tool_result` events with `traceparent` + timings), the
+  model adapter forwards the model-call `traceparent` as a request header
+  (SDK providers and the gateway provider forward request headers upstream),
+  and `agent-runs` evidence records per-run `traceparent`, `startedAt`/
+  `endedAt`/`durationMs` and call spans (`TraceCallRecord`).
+  `controlPlane.getTaskTrace(projectId, taskId)` (`computeTaskTrace` in
+  `services/control-plane/src/task-trace.ts`) derives the canonical
+  `TaskTrace` tree on demand from durable events/artifacts/manifests —
+  `task → plan → step → agent-run → model-call/tool-call` plus
+  `verification → verification-check` and `publication` spans with duration,
+  status, usage dimensions and summary. Tenant scoped: another project's or
+  unknown task returns `undefined` (API 404). API
+  `GET /v1/tasks/:id/trace?projectId=`, CLI
+  `aitk task trace <id> --project <id> [--json]`, console Task trace panel.
 - Architecture explorer (Phase 6, blueprint 04 §9): the scanner builds the
   architecture graph from its pinned `RepoIndex` (`buildArchitectureGraph`)
   and, when `AITK_SCAN_AUTHORIZED=1` + `DATABASE_URL` are set, persists it via

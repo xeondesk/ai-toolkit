@@ -66,6 +66,8 @@ export interface ToolRequest<TInput = unknown> {
   input: TInput;
   idempotencyKey: string;
   requestedAt: string;
+  /** W3C traceparent of the tool-call span (canonical task trace). */
+  traceparent?: string;
 }
 
 export type PolicyDecision =

@@ -47,6 +47,14 @@ describe('console server', () => {
     expect(body).toContain('showUsage');
   });
 
+  it('renders the task trace panel for a selected task', async () => {
+    const url = await listen(createConsoleServer());
+    const body = await (await fetch(`${url}/`)).text();
+    expect(body).toContain('Task trace');
+    expect(body).toContain('/trace?projectId=');
+    expect(body).toContain('renderTrace');
+  });
+
   it('proxies /v1/* to the configured API', async () => {
     const api = createServer((req, res) => {
       res.writeHead(200, { 'content-type': 'application/json' });

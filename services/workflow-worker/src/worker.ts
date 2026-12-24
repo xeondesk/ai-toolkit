@@ -1,11 +1,15 @@
 import {
   createId,
+  deriveSpanId,
+  formatTraceparent,
   ID_PREFIXES,
   isTerminalTaskStatus,
+  resolveTraceRoot,
   type AgentOutcome,
   type EventEnvelope,
   type TaskSpec,
   type TaskStatus,
+  type TraceCallRecord,
   type VerificationManifest,
 } from '@ai-toolkit/platform-contracts';
 import {
@@ -28,6 +32,7 @@ import {
 import {
   createAgentRuntime,
   type AgentRuntime,
+  type AgentRuntimeEvent,
   type RoutedAssignment,
 } from '@ai-toolkit/platform-agent-runtime';
 import {
@@ -326,6 +331,7 @@ export function createWorkflowWorker(deps: WorkerDeps) {
     model: ModelPort,
     workspaceRoot: string,
     registry: ToolRegistry,
+    onRuntimeEvent?: (event: AgentRuntimeEvent) => void,
   ): AgentRuntime {
     if (deps.agentRuntime) return deps.agentRuntime;
     const broker = createPolicyBroker({ workspaceRoot });
@@ -341,13 +347,17 @@ export function createWorkflowWorker(deps: WorkerDeps) {
         { role: 'user', content: JSON.stringify(assignment.input) },
       ],
       onEvent: event => {
+        // Capture model/tool call spans for the canonical task trace.
+        onRuntimeEvent?.(event);
         // Forward agent-runtime lifecycle events to the crash-injection
         // hook so tests can kill the worker deterministically mid-run
         // (e.g. on the first `model_call`, before any tool executes).
-        deps.crashHook?.(event.type, {
-          taskId: 'assignment' in event ? event.assignment.taskId : undefined,
-          stepId: 'assignment' in event ? event.assignment.stepId : undefined,
-        });
+        if (event.type !== 'model_result') {
+          deps.crashHook?.(event.type, {
+            taskId: 'assignment' in event ? event.assignment.taskId : undefined,
+            stepId: 'assignment' in event ? event.assignment.stepId : undefined,
+          });
+        }
       },
     });
   }
@@ -359,6 +369,110 @@ export function createWorkflowWorker(deps: WorkerDeps) {
     const stored = await deps.controlPlane.getTask(taskId);
     if (!stored) throw new Error(`task ${taskId} not found`);
     const task = stored.task;
+    // Task root trace context from the submitted event (deterministic legacy
+    // fallback for tasks created before trace propagation).
+    const rootTrace = resolveTraceRoot(stored.events, task.taskId);
+    // Per-run call spans captured from the agent runtime and recorded into
+    // the `agent-runs` evidence artifact for the canonical task trace.
+    const callSpansByRun = new Map<string, TraceCallRecord[]>();
+    const callSpanById = new Map<string, TraceCallRecord>();
+    const callSpanByInvocation = new Map<string, TraceCallRecord>();
+    const runSpanByAgentRun = new Map<string, string>();
+    let activePlanId: string | undefined;
+    const recordCallSpan = (event: AgentRuntimeEvent): void => {
+      switch (event.type) {
+        case 'model_call': {
+          const agentRunId = event.assignment.agentRunId;
+          const record: TraceCallRecord = {
+            kind: 'model-call',
+            spanId:
+              event.spanId ??
+              deriveSpanId('model-call', agentRunId, event.startedAt),
+            parentSpanId: runSpanByAgentRun.get(agentRunId),
+            name: `model ${event.request.modelRef}`,
+            status: 'started',
+            startedAt: event.startedAt,
+            attributes: { modelRef: event.request.modelRef },
+          };
+          const bucket = callSpansByRun.get(agentRunId);
+          if (bucket) bucket.push(record);
+          else callSpansByRun.set(agentRunId, [record]);
+          callSpanById.set(record.spanId, record);
+          break;
+        }
+        case 'model_result': {
+          const record = event.spanId
+            ? callSpanById.get(event.spanId)
+            : undefined;
+          if (!record) break;
+          record.status =
+            event.finishReason === 'stop' || event.finishReason === 'tool_calls'
+              ? 'ok'
+              : event.finishReason;
+          record.endedAt = event.endedAt;
+          record.durationMs = event.durationMs;
+          record.attributes = {
+            ...(record.attributes ?? {}),
+            finishReason: event.finishReason,
+            ...(event.inputTokens !== undefined
+              ? { inputTokens: event.inputTokens }
+              : {}),
+            ...(event.outputTokens !== undefined
+              ? { outputTokens: event.outputTokens }
+              : {}),
+            ...(event.costMicros !== undefined
+              ? { costMicros: event.costMicros }
+              : {}),
+          };
+          break;
+        }
+        case 'tool_request': {
+          const agentRunId = event.request.agentRunId;
+          const record: TraceCallRecord = {
+            kind: 'tool-call',
+            spanId:
+              event.spanId ??
+              deriveSpanId('tool-call', event.request.invocationId),
+            parentSpanId: runSpanByAgentRun.get(agentRunId),
+            name: event.request.capabilityId,
+            status:
+              event.decision === 'allow'
+                ? 'started'
+                : event.decision === 'deny'
+                  ? 'denied'
+                  : 'approval_required',
+            startedAt: event.startedAt,
+            ...(event.decision === 'allow'
+              ? {}
+              : { endedAt: event.startedAt, durationMs: 0 }),
+            attributes: {
+              capabilityId: event.request.capabilityId,
+              capabilityVersion: event.request.capabilityVersion,
+              decision: event.decision,
+              invocationId: event.request.invocationId,
+            },
+          };
+          const bucket = callSpansByRun.get(agentRunId);
+          if (bucket) bucket.push(record);
+          else callSpansByRun.set(agentRunId, [record]);
+          callSpanById.set(record.spanId, record);
+          callSpanByInvocation.set(event.request.invocationId, record);
+          break;
+        }
+        case 'tool_result': {
+          const record = callSpanByInvocation.get(event.invocationId);
+          if (!record) break;
+          if (record.status === 'started') {
+            record.status = event.ok ? 'ok' : 'error';
+          }
+          record.endedAt = event.endedAt;
+          record.durationMs = event.durationMs;
+          break;
+        }
+        default:
+          break;
+      }
+    };
     // Project policy provider allowlist (privacy boundary): applied to model
     // routing for every step of this task. Missing policy = unrestricted.
     const projectPolicy = await deps.controlPlane
@@ -484,7 +598,7 @@ export function createWorkflowWorker(deps: WorkerDeps) {
       const runtimeFor = (model: ModelPort, modelRef: string): AgentRuntime => {
         let rt = runtimes.get(modelRef);
         if (!rt) {
-          rt = makeRuntime(model, workspaceRoot, registry);
+          rt = makeRuntime(model, workspaceRoot, registry, recordCallSpan);
           runtimes.set(modelRef, rt);
         }
         return rt;
@@ -508,6 +622,13 @@ export function createWorkflowWorker(deps: WorkerDeps) {
           agentRunId?: string;
           modelRef?: string;
           outcome: AgentOutcome<unknown>;
+          runTrace?: {
+            traceparent: string;
+            startedAt: string;
+            endedAt: string;
+            durationMs: number;
+            spans: TraceCallRecord[];
+          };
         }
       >();
 
@@ -576,11 +697,27 @@ export function createWorkflowWorker(deps: WorkerDeps) {
           step,
           policyProviders,
         );
+        // Canonical agent-run span: child of the task root trace; the control
+        // plane derives the same span id from (planId, repairCycle, stepId).
+        const agentRunId = createId('agent');
+        const runPlanId = activePlanId ?? 'plan';
+        const runSpanId = deriveSpanId(
+          'agent-run',
+          runPlanId,
+          repairCycle,
+          step.stepId,
+        );
+        const runTraceparent = formatTraceparent({
+          traceId: rootTrace.traceId,
+          spanId: runSpanId,
+          traceFlags: rootTrace.traceFlags,
+        });
+        runSpanByAgentRun.set(agentRunId, runSpanId);
         const assignment: RoutedAssignment<PlanStepAgentInput> = {
           taskId: task.taskId,
           taskRunId: createId('run'),
           stepId: step.stepId,
-          agentRunId: createId('agent'),
+          agentRunId,
           role: step.role,
           assignmentVersion: 1,
           input,
@@ -602,15 +739,20 @@ export function createWorkflowWorker(deps: WorkerDeps) {
           },
           contextArtifactIds: [],
           modelRef: stepModelRef,
+          traceparent: runTraceparent,
         };
         deps.crashHook?.('before_agent_run', {
           taskId: task.taskId,
           stepId: step.stepId,
         });
+        const runStartedMs = now().getTime();
+        const runStartedAt = new Date(runStartedMs).toISOString();
         const outcome = await runtimeFor(stepModel, stepModelRef).run(
           assignment,
           ctx.signal,
         );
+        const runEndedMs = now().getTime();
+        const runEndedAt = new Date(runEndedMs).toISOString();
         deps.crashHook?.('after_agent_run', {
           taskId: task.taskId,
           stepId: step.stepId,
@@ -627,6 +769,13 @@ export function createWorkflowWorker(deps: WorkerDeps) {
           agentRunId: assignment.agentRunId,
           modelRef: stepModelRef,
           outcome,
+          runTrace: {
+            traceparent: runTraceparent,
+            startedAt: runStartedAt,
+            endedAt: runEndedAt,
+            durationMs: Math.max(0, runEndedMs - runStartedMs),
+            spans: callSpansByRun.get(assignment.agentRunId) ?? [],
+          },
         });
         result.agentOutcomes.push({ stepId: step.stepId, outcome });
         if (outcome.status === 'cancelled') throw new Error('cancelled');
@@ -767,6 +916,17 @@ export function createWorkflowWorker(deps: WorkerDeps) {
             modelRef: done?.modelRef,
             status: o.outcome.status,
             ...(usage ? { usage } : {}),
+            ...(done?.runTrace
+              ? {
+                  traceparent: done.runTrace.traceparent,
+                  startedAt: done.runTrace.startedAt,
+                  endedAt: done.runTrace.endedAt,
+                  durationMs: done.runTrace.durationMs,
+                  ...(done.runTrace.spans.length > 0
+                    ? { spans: done.runTrace.spans }
+                    : {}),
+                }
+              : {}),
           });
           if (step.kind !== 'review') continue;
           const raw =
@@ -880,6 +1040,7 @@ export function createWorkflowWorker(deps: WorkerDeps) {
         error?: string;
       }> => {
         completedSteps.clear();
+        activePlanId = plan.planId;
         if (deps.durableEngine) return executePlanDurable(plan);
         const levels = groupPlanLevels(plan);
         const def: WorkflowDefinitionImpl<PlanGraph, PlanGraph> = {

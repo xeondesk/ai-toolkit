@@ -92,6 +92,82 @@ describe('aitk CLI grammar parity', () => {
     }
   });
 
+  it('prints a task trace tree and supports --json', async () => {
+    const trace = {
+      traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
+      taskId: 'task_1',
+      root: {
+        spanId: '00f067aa0ba902b7',
+        kind: 'task',
+        name: 'task task_1',
+        status: 'verified',
+        durationMs: 120,
+        children: [
+          {
+            spanId: '1111111111111111',
+            kind: 'plan',
+            name: 'plan plan_1',
+            status: 'completed',
+            children: [
+              {
+                spanId: '2222222222222222',
+                kind: 'agent-run',
+                name: 'implementer (implement)',
+                status: 'completed',
+                durationMs: 100,
+                children: [],
+              },
+            ],
+          },
+        ],
+      },
+      summary: {
+        spanCount: 3,
+        durationMs: 120,
+        usage: {
+          modelCalls: 2,
+          toolCalls: 1,
+          inputTokens: 100,
+          outputTokens: 50,
+          costMicros: 25,
+        },
+      },
+    };
+    responder = (_req, res) => send(res, 200, { trace });
+
+    expect(
+      await runCli(['task', 'trace', 'task_1', '--project', 'proj_1']),
+    ).toBe(0);
+    expect(requests[0]!.url).toBe('/v1/tasks/task_1/trace?projectId=proj_1');
+    const text = logs.join('\n');
+    expect(text).toContain(
+      'trace 4bf92f3577b34da6a3ce929d0e0e4736 (task task_1)',
+    );
+    expect(text).toContain('task task task_1 [verified] 120ms');
+    expect(text).toContain(
+      'agent-run implementer (implement) [completed] 100ms',
+    );
+    expect(text).toContain(
+      'summary: 3 spans, 120ms, 2 model calls, 1 tool calls',
+    );
+
+    logs = [];
+    expect(
+      await runCli([
+        'task',
+        'trace',
+        'task_1',
+        '--project',
+        'proj_1',
+        '--json',
+      ]),
+    ).toBe(0);
+    expect(JSON.parse(logs.join('\n'))).toMatchObject({
+      traceId: trace.traceId,
+      summary: { spanCount: 3 },
+    });
+  });
+
   it('inspects a single artifact via the artifact-detail endpoint', async () => {
     responder = (_req, res) =>
       send(res, 200, {

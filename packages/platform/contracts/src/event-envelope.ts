@@ -46,7 +46,12 @@ export interface EventEnvelope<TPayload = unknown> {
   aggregateId: string;
   correlationId: string;
   causationId?: string;
+  /** W3C trace id shared by every span of the task trace. */
   traceId?: string;
+  /** W3C span id of this event inside the task trace. */
+  spanId?: string;
+  /** Parent span id (the task root span for task-aggregate events). */
+  parentSpanId?: string;
   producer: EventProducer;
   payload: TPayload;
 }

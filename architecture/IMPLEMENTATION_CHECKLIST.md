@@ -184,11 +184,11 @@ Turn the AI TOOLKIT monorepo into a coherent platform architecture with explicit
 
 **Goal**: Make the platform diagnosable and docs self-maintaining.
 
-- [ ] Define canonical `Run` model (session, run, step, tool call hierarchy)
-- [ ] Define trace, usage, latency, and cost dimensions
-- [ ] Add observability conventions for provider calls, tool invocations, and workflow runs
-- [ ] Define correlation model: session → run → model → tenant → provider
-- [ ] Add debug and trace tooling requirements for support workflows
+- [x] Define canonical `Run` model (session, run, step, tool call hierarchy) — `TaskTrace` in `@ai-toolkit/platform-contracts` (`task → plan → step → agent-run → model-call/tool-call` plus `verification → verification-check` and `publication` spans), derived by `computeTaskTrace` in `services/control-plane/src/task-trace.ts`
+- [x] Define trace, usage, latency, and cost dimensions — spans carry `startedAt`/`endedAt`/`durationMs`, status, attributes, and `AgentUsage` dimensions (model/tool calls, tokens, cost) on agent-run spans plus a `TaskTraceSummary`
+- [x] Add observability conventions for provider calls, tool invocations, and workflow runs — W3C `traceparent` spans at every boundary (event envelopes, agent assignments, model/tool call events, provider request headers via `@ai-toolkit/platform-model-adapters`); see `AGENTS.md` "Task tracing + canonical trace model"
+- [x] Define correlation model: session → run → model → tenant → provider — task trace root (`traceId`/`spanId`) → plan/step → agent-run → model call (request `traceparent` header) and tool call; tenant scoping enforced by `getTaskTrace(projectId, taskId)`
+- [x] Add debug and trace tooling requirements for support workflows — `GET /v1/tasks/:id/trace?projectId=`, `aitk task trace <id> --project <id> [--json]`, and the console Task trace panel render the canonical tree on demand from durable records
 - [x] Add architecture validation commands to developer workflow (`pnpm arch:validate` or equivalent)
 - [x] Add a repo-level inspect command (`pnpm arch:inspect`) that outputs the package registry, dependency graph, and layer classification
 - [x] Make `model-capabilities.md` generate from code — `build/capability-matrix.json` generated from provider source; CI freshness check via `arch:capabilities:check`
@@ -213,7 +213,7 @@ These must all pass before architecture work is considered complete:
 - [x] Dependency direction is enforced in CI (not just documented) — `pnpm arch:deps` + `pnpm arch:validate`
 - [x] Provider implementations pass a conformance suite — conformance test suite in `@ai-toolkit/provider/src/conformance/`
 - [ ] Gateway decisions are capability-driven and policy-aware
-- [ ] Requests can be traced across runtime, gateway, and provider boundaries
+- [x] Requests can be traced across runtime, gateway, and provider boundaries — task trace root propagates through control-plane events, worker agent assignments, agent-runtime model/tool spans, and the model adapter's provider request `traceparent` header (forwarded by SDK/gateway providers); `getTaskTrace` reconstructs the full tree
 - [ ] Docs are generated from authoritative package metadata
 - [x] All packages have `stability` and `owners` metadata in `package.json` (ADR-007) — enforced by `validate-structure.mjs`
 - [x] Runtime-neutral packages (`core`, `validation`) have no Node builtin imports (ADR-004, ADR-008) — enforced by `validate-structure.mjs`
