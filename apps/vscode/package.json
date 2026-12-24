@@ -1,0 +1,155 @@
+{
+  "name": "aitk-vscode",
+  "displayName": "AI Toolkit",
+  "description": "Launch and track verified engineering tasks, review candidate-bound approvals, and publish draft PRs from VS Code.",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "private": true,
+  "sideEffects": false,
+  "stability": "internal",
+  "owners": [
+    "@khulnasoft/ai-toolkit-core"
+  ],
+  "publisher": "khulnasoft",
+  "engines": {
+    "vscode": "^1.95.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "main": "./dist/extension.js",
+  "source": "./src/extension.ts",
+  "files": [
+    "dist/**/*",
+    "media/**/*",
+    "src"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "AI Toolkit submits tasks that operate on your repository, so it requires a trusted workspace."
+    }
+  },
+  "activationEvents": [
+    "onView:aitk.tasks",
+    "onView:aitk.approvals",
+    "onCommand:aitk.connect",
+    "onCommand:aitk.submitTask"
+  ],
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "aitk",
+          "title": "AI Toolkit",
+          "icon": "media/aitk.svg"
+        }
+      ]
+    },
+    "views": {
+      "aitk": [
+        {
+          "id": "aitk.tasks",
+          "name": "Tasks"
+        },
+        {
+          "id": "aitk.approvals",
+          "name": "Approvals"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "aitk.connect",
+        "title": "AI Toolkit: Connect to Platform"
+      },
+      {
+        "command": "aitk.submitTask",
+        "title": "AI Toolkit: Submit Task",
+        "icon": "$(add)"
+      },
+      {
+        "command": "aitk.refresh",
+        "title": "AI Toolkit: Refresh",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "aitk.openTask",
+        "title": "AI Toolkit: Open Task"
+      },
+      {
+        "command": "aitk.openApproval",
+        "title": "AI Toolkit: Review Approval"
+      },
+      {
+        "command": "aitk.showAudit",
+        "title": "AI Toolkit: Show Project Audit"
+      },
+      {
+        "command": "aitk.showMetrics",
+        "title": "AI Toolkit: Show Productivity Metrics"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "aitk.submitTask",
+          "when": "view == aitk.tasks",
+          "group": "navigation"
+        },
+        {
+          "command": "aitk.refresh",
+          "when": "view == aitk.tasks || view == aitk.approvals",
+          "group": "navigation"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "AI Toolkit",
+      "properties": {
+        "aitk.apiUrl": {
+          "type": "string",
+          "default": "http://localhost:8787",
+          "description": "Base URL of the AI Toolkit platform API."
+        },
+        "aitk.projectId": {
+          "type": "string",
+          "default": "",
+          "description": "Project id used to list tasks, audit events, and metrics."
+        },
+        "aitk.decidedBy": {
+          "type": "string",
+          "default": "",
+          "description": "Principal recorded on approval decisions. Prompted when unset."
+        },
+        "aitk.refreshIntervalMs": {
+          "type": "number",
+          "default": 10000,
+          "minimum": 2000,
+          "description": "Polling interval for the Tasks and Approvals views."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "pnpm clean && tsup --tsconfig tsconfig.build.json",
+    "clean": "del-cli dist *.tsbuildinfo",
+    "lint": "eslint \"./**/*.ts*\"",
+    "type-check": "tsc --build",
+    "prettier-check": "prettier --check \"./**/*.ts*\"",
+    "test": "vitest --config vitest.node.config.js --run"
+  },
+  "devDependencies": {
+    "@ai-toolkit/platform-contracts": "workspace:*",
+    "@khulnasoft/ai-tsconfig": "workspace:*",
+    "@types/node": "20.17.24",
+    "@types/vscode": "^1.95.0",
+    "del-cli": "^5.1.0",
+    "tsup": "^8",
+    "typescript": "5.8.3"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/khulnasoft/ai-toolkit.git"
+  }
+}

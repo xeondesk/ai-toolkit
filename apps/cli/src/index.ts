@@ -27,6 +27,7 @@ Usage:
   aitk approvals reject <request-id> --by <principal> [--reason <text>] [--json]
   aitk audit --project <id> [--limit <n>] [--json]
   aitk metrics --project <id> [--json]
+  aitk worker status [--json]
   aitk recommendations list [--project <id>] [--repo <id>] [--status <s>] [--kind <k>] [--json]
   aitk recommendations decide <id> --by <principal> (--acted|--dismissed) [--reason <text>] [--json]
   aitk memories list --project <id> [--status <s>] [--json]
@@ -477,6 +478,15 @@ export async function runCli(
       'GET',
       `/v1/metrics?projectId=${encodeURIComponent(projectId)}`,
     );
+    out(json, data);
+    return 0;
+  }
+
+  if (command === 'worker') {
+    if (sub !== 'status') {
+      throw new Error(`unknown worker subcommand: ${sub ?? '(none)'}`);
+    }
+    const { data } = await api('GET', '/v1/workers');
     out(json, data);
     return 0;
   }

@@ -4,7 +4,9 @@
 .envrc
 .memory-benchmark-context-*
 .next
+.nuxt
 .turbo
+apps/docs/.source
 dist
 dist-ssr
 dist-bundle-check

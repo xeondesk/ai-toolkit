@@ -180,6 +180,30 @@ importers:
         specifier: 5.8.3
         version: 5.8.3
 
+  apps/vscode:
+    devDependencies:
+      '@ai-toolkit/platform-contracts':
+        specifier: workspace:*
+        version: link:../../packages/platform/contracts
+      '@khulnasoft/ai-tsconfig':
+        specifier: workspace:*
+        version: link:../../tools/tsconfig
+      '@types/node':
+        specifier: 20.17.24
+        version: 20.17.24
+      '@types/vscode':
+        specifier: ^1.95.0
+        version: 1.150.0
+      del-cli:
+        specifier: ^5.1.0
+        version: 5.1.0
+      tsup:
+        specifier: ^8
+        version: 8.5.1(jiti@2.7.0)(postcss@8.5.26)(tsx@4.23.13)(typescript@5.8.3)(yaml@2.9.0)
+      typescript:
+        specifier: 5.8.3
+        version: 5.8.3
+
   apps/worker:
     dependencies:
       '@ai-toolkit/anthropic':
@@ -206,6 +230,9 @@ importers:
       '@ai-toolkit/platform-object-store':
         specifier: workspace:*
         version: link:../../packages/platform/object-store
+      '@ai-toolkit/platform-sandbox':
+        specifier: workspace:*
+        version: link:../../packages/platform/sandbox
       '@ai-toolkit/platform-workflow':
         specifier: workspace:*
         version: link:../../packages/platform/workflow
@@ -9850,6 +9877,9 @@ packages:
 
   '@types/unist@3.0.3':
     resolution: {integrity: sha512-ko/gIFJRv177XgZsZcBwnqJN5x/Gien8qNOn0D5bQU/zAzVf9Zt3BlcUiLqhV9y4ARk0GbT3tnUiPNgnTXzc/Q==}
+
+  '@types/vscode@1.150.0':
+    resolution: {integrity: sha512-1o/yKUmMS2GUkF7dJbALShRsZT95RmYYhHgv5SVwQOO4k9owlrYprooxuzMd5KqWiUkm4lTZd7URkVu5SbFFOQ==}
 
   '@typescript-eslint/eslint-plugin@8.66.0':
     resolution: {integrity: sha512-p088eaGrzYz1s+7cov0aMOCkNGTJlVxF4jgubf28c8L0Cv9Rloj8YBHnv4hXLq6IIEE1AsjNWavO+k+8kP2Y0A==}
@@ -19961,6 +19991,8 @@ snapshots:
   '@types/unist@2.0.11': {}
 
   '@types/unist@3.0.3': {}
+
+  '@types/vscode@1.150.0': {}
 
   '@typescript-eslint/eslint-plugin@8.66.0(@typescript-eslint/parser@8.66.0(eslint@8.57.1)(typescript@5.8.3))(eslint@8.57.1)(typescript@5.8.3)':
     dependencies:

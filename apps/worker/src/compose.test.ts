@@ -231,6 +231,53 @@ describe('createWorkerFromEnv', () => {
     }
   });
 
+  it('registers its worker identity and capabilities, then drains on close', async () => {
+    const composition = await createWorkerFromEnv({
+      AITK_WORKER_ID: 'worker_under_test',
+      AITK_WORKER_CAPABILITIES: 'linux, gpu, linux',
+      AITK_WORKER_VERSION: '1.4.0',
+    });
+    try {
+      expect(composition.workerId).toBe('worker_under_test');
+      expect(composition.capabilities).toEqual(['gpu', 'linux']);
+      const workers = await composition.controlPlane.listWorkers();
+      expect(workers).toHaveLength(1);
+      expect(workers[0]).toMatchObject({
+        workerId: 'worker_under_test',
+        capabilities: ['gpu', 'linux'],
+        version: '1.4.0',
+        state: 'active',
+        health: 'online',
+      });
+    } finally {
+      await composition.close();
+    }
+    const drained = await composition.controlPlane.listWorkers();
+    expect(drained.find(w => w.workerId === 'worker_under_test')?.health).toBe(
+      'draining',
+    );
+  });
+
+  it('generates a worker identity when AITK_WORKER_ID is unset', async () => {
+    const composition = await createWorkerFromEnv({});
+    try {
+      expect(composition.workerId).toMatch(/^worker_/);
+      const workers = await composition.controlPlane.listWorkers();
+      expect(workers.map(w => w.workerId)).toContain(composition.workerId);
+    } finally {
+      await composition.close();
+    }
+  });
+
+  it('fails closed on an invalid heartbeat interval', async () => {
+    await expect(
+      createWorkerFromEnv({ AITK_WORKER_HEARTBEAT_MS: '0' }),
+    ).rejects.toThrow(/AITK_WORKER_HEARTBEAT_MS/);
+    await expect(
+      createWorkerFromEnv({ AITK_WORKER_HEARTBEAT_MS: 'soon' }),
+    ).rejects.toThrow(/AITK_WORKER_HEARTBEAT_MS/);
+  });
+
   it.skipIf(!process.env.DATABASE_URL)(
     'drives a task through the durable Postgres stack',
     async () => {

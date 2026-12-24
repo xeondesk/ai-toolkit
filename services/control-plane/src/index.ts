@@ -5,5 +5,7 @@ export * from './outbox-relay';
 export * from './event-transports';
 export * from './pg-outbox';
 export * from './pg-intelligence';
+export * from './worker-registry';
+export * from './pg-worker-registry';
 export * from './control-plane';
 export * from './metrics';

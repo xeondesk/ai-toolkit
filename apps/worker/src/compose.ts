@@ -1,9 +1,11 @@
 import { readFile } from 'node:fs/promises';
-import { createPrivateKey, type KeyObject } from 'node:crypto';
+import { createPrivateKey, randomUUID, type KeyObject } from 'node:crypto';
 import {
   createControlPlane,
   createInMemoryTaskStore,
+  createInMemoryWorkerRegistry,
   createPostgresTaskStore,
+  createPostgresWorkerRegistry,
   type ControlPlane,
 } from '@ai-toolkit/control-plane';
 import {
@@ -66,6 +68,10 @@ export interface WorkerComposition {
   controlPlane: ControlPlane;
   worker: WorkflowWorker;
   poller: TaskPoller;
+  /** Identity registered in the worker registry (stable for this process). */
+  workerId: string;
+  /** Normalized capabilities advertised to the registry and capability scheduler. */
+  capabilities: string[];
   /** True when DATABASE_URL-backed stores/engine/leases are in use. */
   durable: boolean;
   /** Active workspace isolation backend (container or git worktree). */
@@ -269,17 +275,42 @@ export function createWorkspaceBackendFromEnv(env: WorkerEnv = process.env): {
  * task store, durable workflow engine, agent-run memo and leases are all
  * Postgres-backed; without it everything is in-memory (single-process dev).
  */
+function positiveMs(
+  value: string | undefined,
+  fallback: number,
+  name: string,
+): number {
+  if (!value) return fallback;
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    throw new Error(`${name} must be a positive number of milliseconds`);
+  }
+  return parsed;
+}
+
 export async function createWorkerFromEnv(
   env: WorkerEnv = process.env,
 ): Promise<WorkerComposition> {
   const connectionString = env.DATABASE_URL;
   const durable = Boolean(connectionString);
-  const workerId = env.AITK_WORKER_ID;
+  const workerId = env.AITK_WORKER_ID?.trim() || `worker_${randomUUID()}`;
+  const workerVersion = env.AITK_WORKER_VERSION?.trim() || '0.1.0';
+  const heartbeatIntervalMs = positiveMs(
+    env.AITK_WORKER_HEARTBEAT_MS,
+    10_000,
+    'AITK_WORKER_HEARTBEAT_MS',
+  );
+  // The registry TTL is 3× the heartbeat interval (never below the 30s
+  // default) so a live worker refreshes well before its row goes stale.
+  const workerTtlMs = Math.max(30_000, heartbeatIntervalMs * 3);
 
   const store = connectionString
     ? createPostgresTaskStore({ connectionString })
     : createInMemoryTaskStore();
-  const controlPlane = createControlPlane({ store });
+  const workerRegistry = connectionString
+    ? createPostgresWorkerRegistry({ connectionString })
+    : createInMemoryWorkerRegistry();
+  const controlPlane = createControlPlane({ store, workerRegistry });
 
   const models = createModelsFromEnv(env);
 
@@ -341,6 +372,10 @@ export async function createWorkerFromEnv(
       : undefined;
 
   const closers: Array<() => Promise<void>> = [];
+  if ('close' in workerRegistry) {
+    const closable = workerRegistry as { close(): Promise<void> };
+    closers.push(() => closable.close());
+  }
   let workerDeps: Parameters<typeof createWorkflowWorker>[0];
 
   if (connectionString) {
@@ -385,6 +420,33 @@ export async function createWorkerFromEnv(
   }
 
   const worker = createWorkflowWorker(workerDeps);
+
+  // Worker identity (blueprint `05` §3): register capabilities + version in
+  // the shared registry, then heartbeat before the TTL expires. The poller
+  // claims only tasks whose required capabilities this worker advertised.
+  const registered = await controlPlane.registerWorker({
+    workerId,
+    capabilities: env.AITK_WORKER_CAPABILITIES
+      ? env.AITK_WORKER_CAPABILITIES.split(',')
+          .map(c => c.trim())
+          .filter(Boolean)
+      : [],
+    version: workerVersion,
+    metadata: { pid: String(process.pid) },
+    ttlMs: workerTtlMs,
+  });
+  const capabilities = registered.capabilities;
+  const heartbeatTimer = setInterval(() => {
+    void controlPlane.heartbeatWorker(workerId, workerTtlMs).catch(error => {
+      log.warn(`worker heartbeat failed for ${workerId}: ${String(error)}`);
+    });
+  }, heartbeatIntervalMs);
+  heartbeatTimer.unref?.();
+  log.info(
+    `registered ${workerId}` +
+      (capabilities.length > 0 ? ` (${capabilities.join(', ')})` : ''),
+  );
+
   const poller = createTaskPoller({
     store,
     runTask: (taskId, signal) => worker.runTask(taskId, signal),
@@ -396,11 +458,7 @@ export async function createWorkerFromEnv(
       : undefined,
     // Capability scheduling: comma-separated worker capabilities
     // (e.g. AITK_WORKER_CAPABILITIES=linux,gpu). Unset = accept all tasks.
-    capabilities: env.AITK_WORKER_CAPABILITIES
-      ? env.AITK_WORKER_CAPABILITIES.split(',')
-          .map(c => c.trim())
-          .filter(Boolean)
-      : undefined,
+    capabilities: env.AITK_WORKER_CAPABILITIES ? capabilities : undefined,
     onError: (taskId, error) =>
       log.warn(`task ${taskId} failed: ${String(error)}`),
   });
@@ -412,10 +470,19 @@ export async function createWorkerFromEnv(
     controlPlane,
     worker,
     poller,
+    workerId,
+    capabilities,
     durable,
     isolation,
     async close() {
+      // Drain-before-upgrade: stop claiming work, stop heartbeats, then mark
+      // the identity draining so inventory never reports a retired worker as
+      // online.
       await poller.stop();
+      clearInterval(heartbeatTimer);
+      await controlPlane.drainWorker(workerId).catch(error => {
+        log.warn(`worker drain failed for ${workerId}: ${String(error)}`);
+      });
       for (const close of closers) await close();
     },
   };
