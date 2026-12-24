@@ -22,7 +22,9 @@ export type RecommendationKind =
   /** Declared dependency with known security advisories (OSV feed). */
   | 'security-advisory'
   /** Structural change between consecutive repository scans (Phase 7 drift). */
-  | 'architecture-drift';
+  | 'architecture-drift'
+  /** Test-suite health insight (Phase 7 test quality). */
+  | 'test-quality';
 
 export type RecommendationConfidence = 'high' | 'medium' | 'low';
 

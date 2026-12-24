@@ -31,6 +31,11 @@ import {
 } from '@ai-toolkit/platform-model-router';
 import { createInMemoryWorkflowEngine } from '@ai-toolkit/platform-workflow';
 import {
+  createContainerBackend,
+  createGitWorktreeBackend,
+  type WorkspaceBackend,
+} from '@ai-toolkit/platform-sandbox';
+import {
   createVerificationService,
   type CheckResultCache,
   type CommandCheck,
@@ -63,6 +68,8 @@ export interface WorkerComposition {
   poller: TaskPoller;
   /** True when DATABASE_URL-backed stores/engine/leases are in use. */
   durable: boolean;
+  /** Active workspace isolation backend (container or git worktree). */
+  isolation: 'container' | 'git-worktree';
   close(): Promise<void>;
 }
 
@@ -206,6 +213,58 @@ export async function createVerificationFromEnv(
 }
 
 /**
+ * Workspace isolation backend from env (decision D3). Generated code should
+ * run with `AITK_WORKSPACE_BACKEND=container`: every command executes in an
+ * ephemeral container with `--network none`, `--read-only`, `--tmpfs /tmp`,
+ * memory/CPU caps, and only the disposable worktree mounted.
+ *
+ * Env contract:
+ * - `AITK_WORKSPACE_BACKEND` = container | git-worktree (default git-worktree)
+ * - `AITK_WORKSPACES_DIR` — optional parent directory for worktrees
+ * - `AITK_WORKSPACE_IMAGE` — container image (default alpine:3.20)
+ * - `AITK_CONTAINER_NETWORK` = none | bridge (default none; fail closed)
+ * - `AITK_CONTAINER_MEMORY_MB`, `AITK_CONTAINER_CPUS` — resource caps
+ */
+export function createWorkspaceBackendFromEnv(env: WorkerEnv = process.env): {
+  backend: WorkspaceBackend;
+  isolation: 'container' | 'git-worktree';
+} {
+  const kind = env.AITK_WORKSPACE_BACKEND ?? 'git-worktree';
+  const workspacesDir = env.AITK_WORKSPACES_DIR;
+  if (kind === 'git-worktree') {
+    return {
+      backend: createGitWorktreeBackend({ workspacesDir }),
+      isolation: 'git-worktree',
+    };
+  }
+  if (kind === 'container') {
+    const network = env.AITK_CONTAINER_NETWORK ?? 'none';
+    if (network !== 'none' && network !== 'bridge') {
+      throw new Error(
+        `unsupported AITK_CONTAINER_NETWORK '${network}' (expected none | bridge)`,
+      );
+    }
+    return {
+      backend: createContainerBackend({
+        workspacesDir,
+        image: env.AITK_WORKSPACE_IMAGE,
+        network,
+        memoryMb: env.AITK_CONTAINER_MEMORY_MB
+          ? Number(env.AITK_CONTAINER_MEMORY_MB)
+          : undefined,
+        cpus: env.AITK_CONTAINER_CPUS
+          ? Number(env.AITK_CONTAINER_CPUS)
+          : undefined,
+      }),
+      isolation: 'container',
+    };
+  }
+  throw new Error(
+    `unsupported AITK_WORKSPACE_BACKEND '${kind}' (expected container | git-worktree)`,
+  );
+}
+
+/**
  * Composition root for the deployed worker process. With `DATABASE_URL` the
  * task store, durable workflow engine, agent-run memo and leases are all
  * Postgres-backed; without it everything is in-memory (single-process dev).
@@ -253,6 +312,8 @@ export async function createWorkerFromEnv(
 
   const verification = await createVerificationFromEnv(env, { cacheForTenant });
   const repositoryPathFor = repositoryPathForFromEnv(env);
+  const { backend: workspaceBackend, isolation } =
+    createWorkspaceBackendFromEnv(env);
 
   // Test-only crash injection (OPEN-ISSUES #4): AITK_CRASH_AT names a
   // deterministic execution point; the worker SIGKILLs itself on first hit
@@ -304,6 +365,7 @@ export async function createWorkerFromEnv(
       repositoryPathFor,
       verification,
       leases,
+      workspaceBackend,
       crashHook,
     };
   } else {
@@ -317,6 +379,7 @@ export async function createWorkerFromEnv(
       repositoryPathFor,
       verification,
       leases,
+      workspaceBackend,
       crashHook,
     };
   }
@@ -350,6 +413,7 @@ export async function createWorkerFromEnv(
     worker,
     poller,
     durable,
+    isolation,
     async close() {
       await poller.stop();
       for (const close of closers) await close();

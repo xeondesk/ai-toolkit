@@ -161,6 +161,10 @@ export interface ControlPlane {
     input: RecordArtifactInput,
   ): Promise<TaskArtifact>;
   listArtifacts(taskId: string): Promise<TaskArtifact[]>;
+  getArtifact(
+    taskId: string,
+    artifactId: string,
+  ): Promise<TaskArtifact | undefined>;
   /**
    * Grants a publication approval bound to the task's verified candidate.
    * Only allowed once a verified candidate exists (`verified` or

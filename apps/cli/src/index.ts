@@ -1,3 +1,5 @@
+import { realpathSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
 import { initConfig, loadConfig } from './config';
 
 const USAGE = `aitk — KhulnaSoft AI Toolkit CLI
@@ -8,14 +10,21 @@ Usage:
        --base-sha <sha> --objective <text> [--acceptance <text>] [--json]
   aitk task show <task-id> [--json]
   aitk task list --project <id> [--json]
+  aitk task logs <task-id> [--follow] [--json]
   aitk task cancel <task-id> [--json]
   aitk task artifacts <task-id> [--json]
   aitk task approve <task-id> --by <principal> [--expires <iso>] [--json]
   aitk task request-approval <task-id> [--by <who>] [--expires <iso>] [--json]
   aitk task publish <task-id> [--approval <id>] [--json]
+  aitk artifact inspect <artifact-id> --task <task-id> [--json]
+  aitk verify <task-id> [--json]
+  aitk review <task-id> [--json]
+  aitk pr create <task-id> --draft [--approval <id>] [--json]
   aitk approvals list [--status <s>] [--task <id>] [--json]
   aitk approvals show <request-id> [--json]
   aitk approvals decide <request-id> --by <principal> [--reject] [--reason <text>] [--expires <iso>] [--json]
+  aitk approvals approve <request-id> --by <principal> [--expires <iso>] [--json]
+  aitk approvals reject <request-id> --by <principal> [--reason <text>] [--json]
   aitk audit --project <id> [--limit <n>] [--json]
   aitk metrics --project <id> [--json]
   aitk recommendations list [--project <id>] [--repo <id>] [--status <s>] [--kind <k>] [--json]
@@ -97,6 +106,7 @@ interface TaskRepositoryRef {
 }
 
 interface ArtifactSummary {
+  artifactId?: string;
   kind: string;
   content?: string;
 }
@@ -109,13 +119,72 @@ function requireFlag(flags: Map<string, string>, name: string): string {
   return value;
 }
 
-async function main(): Promise<number> {
-  const argv = process.argv.slice(2);
+/** Streams task events over SSE until the API signals `event: end`. */
+async function streamEvents(taskId: string): Promise<void> {
+  const config = loadConfig();
+  const headers: Record<string, string> = { accept: 'text/event-stream' };
+  if (config.token) headers.authorization = `Bearer ${config.token}`;
+  const res = await fetch(
+    `${config.apiUrl}/v1/tasks/${encodeURIComponent(taskId)}/events/stream`,
+    { headers },
+  );
+  if (!res.ok || !res.body) {
+    throw new Error(`${res.status} ${res.statusText}`);
+  }
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let idx: number;
+    while ((idx = buffer.indexOf('\n\n')) !== -1) {
+      const block = buffer.slice(0, idx);
+      buffer = buffer.slice(idx + 2);
+      const lines = block.split('\n');
+      const dataLine = lines.find(l => l.startsWith('data: '));
+      if (dataLine && dataLine.slice(6) !== '{}') {
+        console.log(dataLine.slice(6));
+      }
+      if (lines.includes('event: end')) return;
+    }
+  }
+}
+
+/** Finds an artifact of `kind` for a task, most recent first. */
+async function findArtifact(
+  taskId: string,
+  kind: string,
+): Promise<ArtifactSummary | undefined> {
+  const base = `/v1/tasks/${encodeURIComponent(taskId)}`;
+  const { data } = await api('GET', `${base}/artifacts`);
+  const artifact = ((data as { artifacts?: ArtifactSummary[] }).artifacts ?? [])
+    .filter(a => a.kind === kind)
+    .reverse()
+    .find(a => a.artifactId);
+  if (!artifact?.artifactId) return undefined;
+  const detail = await api(
+    'GET',
+    `${base}/artifacts/${encodeURIComponent(artifact.artifactId)}`,
+  );
+  return (detail.data as { artifact?: ArtifactSummary }).artifact;
+}
+
+export async function runCli(
+  argv: string[] = process.argv.slice(2),
+): Promise<number> {
   const [command, sub] = argv;
   const rest = argv.slice(
-    ['task', 'plan', 'approvals', 'recommendations', 'memories'].includes(
-      command ?? '',
-    )
+    [
+      'task',
+      'plan',
+      'approvals',
+      'recommendations',
+      'memories',
+      'artifact',
+      'pr',
+    ].includes(command ?? '')
       ? 2
       : 1,
   );
@@ -166,6 +235,20 @@ async function main(): Promise<number> {
       const id = positional[0];
       if (!id) throw new Error('task id required');
       const { data } = await api('GET', `/v1/tasks/${encodeURIComponent(id)}`);
+      out(json, data);
+      return 0;
+    }
+    if (sub === 'logs') {
+      const id = positional[0];
+      if (!id) throw new Error('task id required');
+      if (flags.has('follow')) {
+        await streamEvents(id);
+        return 0;
+      }
+      const { data } = await api(
+        'GET',
+        `/v1/tasks/${encodeURIComponent(id)}/events`,
+      );
       out(json, data);
       return 0;
     }
@@ -296,14 +379,18 @@ async function main(): Promise<number> {
       out(json, data);
       return 0;
     }
-    if (sub === 'decide') {
+    if (sub === 'decide' || sub === 'approve' || sub === 'reject') {
       const id = positional[0];
       if (!id) throw new Error('approval request id required');
+      const decision =
+        sub === 'reject' || (sub === 'decide' && flags.has('reject'))
+          ? 'rejected'
+          : 'approved';
       const { data } = await api(
         'POST',
         `/v1/approval-requests/${encodeURIComponent(id)}/decision`,
         {
-          decision: flags.has('reject') ? 'rejected' : 'approved',
+          decision,
           decidedBy: requireFlag(flags, 'by'),
           reason: flags.get('reason'),
           expiresAt: flags.get('expires'),
@@ -313,6 +400,66 @@ async function main(): Promise<number> {
       return 0;
     }
     throw new Error(`unknown approvals subcommand: ${sub ?? '(none)'}`);
+  }
+
+  if (command === 'artifact') {
+    if (sub !== 'inspect') {
+      throw new Error(`unknown artifact subcommand: ${sub ?? '(none)'}`);
+    }
+    const artifactId = positional[0];
+    const taskId = requireFlag(flags, 'task');
+    if (!artifactId) throw new Error('artifact id required');
+    const { data } = await api(
+      'GET',
+      `/v1/tasks/${encodeURIComponent(taskId)}/artifacts/${encodeURIComponent(artifactId)}`,
+    );
+    out(json, data);
+    return 0;
+  }
+
+  if (command === 'verify' || command === 'review') {
+    const taskId = positional[0];
+    if (!taskId) throw new Error('task id required');
+    const artifact = await findArtifact(
+      taskId,
+      command === 'verify' ? 'verification-manifest' : 'agent-review',
+    );
+    if (!artifact) {
+      throw new Error(
+        `no ${command === 'verify' ? 'verification manifest' : 'agent review'} artifact for task ${taskId}`,
+      );
+    }
+    // Evidence artifacts are output verbatim; --json wraps them stably.
+    let content: unknown = artifact.content;
+    if (typeof content === 'string') {
+      try {
+        content = JSON.parse(content);
+      } catch {
+        // keep raw text
+      }
+    }
+    out(json, content ?? artifact);
+    return 0;
+  }
+
+  if (command === 'pr') {
+    if (sub !== 'create') {
+      throw new Error(`unknown pr subcommand: ${sub ?? '(none)'}`);
+    }
+    const taskId = positional[0];
+    if (!taskId) throw new Error('task id required');
+    // Draft PRs are the only supported publication mode (blueprint Phase 3).
+    if (!flags.has('draft')) {
+      throw new Error('pr create requires --draft (merging is unsupported)');
+    }
+    const approvalId = flags.get('approval');
+    const { data } = await api(
+      'POST',
+      `/v1/tasks/${encodeURIComponent(taskId)}/publish`,
+      approvalId ? { approvalId } : {},
+    );
+    out(json, data);
+    return 0;
   }
 
   if (command === 'audit') {
@@ -430,11 +577,21 @@ async function main(): Promise<number> {
   return 2;
 }
 
-main()
-  .then(code => process.exit(code))
-  .catch(error => {
-    console.error(
-      `aitk: ${error instanceof Error ? error.message : String(error)}`,
-    );
-    process.exit(1);
-  });
+let isMain = false;
+try {
+  isMain =
+    Boolean(process.argv[1]) &&
+    import.meta.url === pathToFileURL(realpathSync(process.argv[1]!)).href;
+} catch {
+  isMain = false;
+}
+if (isMain) {
+  runCli()
+    .then(code => process.exit(code))
+    .catch(error => {
+      console.error(
+        `aitk: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      process.exit(1);
+    });
+}

@@ -558,6 +558,50 @@ describe('intelligence API', () => {
     expect(missing.status).toBe(404);
   });
 
+  it('filters evidence-linked test-quality recommendations by kind', async () => {
+    const { url } = await startApi();
+    const up = await fetch(`${url}/v1/recommendations`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        recommendations: [
+          {
+            ...recBody,
+            recommendationId: 'rec_quality',
+            dedupeKey: 'test-quality:oversized-test:src/x.test.ts',
+            kind: 'test-quality',
+            title: 'src/x.test.ts is 40 KiB of test code',
+            evidence: [
+              {
+                kind: 'file',
+                path: 'src/x.test.ts',
+                contentHash: 'hash-x',
+                detail: '40000 bytes',
+              },
+            ],
+            confidence: 'medium',
+          },
+        ],
+      }),
+    });
+    expect(up.status).toBe(201);
+
+    const list = await fetch(
+      `${url}/v1/recommendations?projectId=proj_1&kind=test-quality`,
+    );
+    const { recommendations } = (await list.json()) as {
+      recommendations: {
+        kind: string;
+        sourceRevision: string;
+        evidence: unknown[];
+      }[];
+    };
+    expect(recommendations).toHaveLength(1);
+    expect(recommendations[0]!.kind).toBe('test-quality');
+    expect(recommendations[0]!.sourceRevision).toBe('a'.repeat(40));
+    expect(recommendations[0]!.evidence).toHaveLength(1);
+  });
+
   it('creates, lists, revalidates and retracts memories', async () => {
     const { url } = await startApi();
 

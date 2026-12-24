@@ -139,9 +139,11 @@ continuous intelligence until their prerequisites are in place.
   `POST/GET /v1/tasks/:id/approval-requests`,
   `GET /v1/approval-requests?status=&taskId=`,
   `POST /v1/approval-requests/:id/decision`. CLI: `aitk approvals list|decide`,
-  `aitk task request-approval`. Phase 7 surfaces have CLI parity too:
-  `aitk metrics|audit --project`, `aitk recommendations list|decide`,
-  `aitk memories list|revalidate|retract`.
+  `aitk task request-approval`, plus the blueprint grammar
+  `aitk task logs [--follow]`, `aitk artifact inspect`, `aitk verify|review`,
+  `aitk pr create --draft`, and `aitk approvals approve|reject`. Phase 7
+  surfaces have CLI parity too: `aitk metrics|audit --project`,
+  `aitk recommendations list|decide`, `aitk memories list|revalidate|retract`.
 - `services/control-plane` Postgres integration tests run only when `DATABASE_URL`
   is set: `DATABASE_URL=postgres://aitk:aitk@localhost:5432/aitk pnpm --filter @ai-toolkit/control-plane test`.
 - `services/workflow-engine` (`@ai-toolkit/durable-workflow-engine`) is the
@@ -188,7 +190,13 @@ continuous intelligence until their prerequisites are in place.
   the task's current phase and reuses surviving workspaces
   (`WorkspaceSpec.reuseExisting`). Capability scheduling:
   `AITK_WORKER_CAPABILITIES` (comma-separated) restricts the poller to tasks
-  whose `requiredCapabilities` it can serve; unset = claim all.
+  whose `requiredCapabilities` it can serve; unset = claim all. Workspace
+  isolation: `AITK_WORKSPACE_BACKEND=container` runs generated code in an
+  ephemeral container (`--network none`, `--read-only`, `--tmpfs /tmp`,
+  memory/CPU caps, worktree-only mount) via `createContainerBackend`;
+  `AITK_WORKSPACES_DIR`, `AITK_WORKSPACE_IMAGE`, `AITK_CONTAINER_NETWORK`,
+  `AITK_CONTAINER_MEMORY_MB`, `AITK_CONTAINER_CPUS` tune it. Default is
+  `git-worktree` (dev); unknown backend/network values fail closed.
 - Remote cache: `packages/platform/object-store/src/cache.ts` provides a
   content-addressed `RemoteCache` over `ObjectStore` — keys include tenant
   scope, toolchain fingerprint, and input hashes; sha256 integrity envelopes
@@ -222,13 +230,16 @@ continuous intelligence until their prerequisites are in place.
   `POST /v1/memories/:id/revalidate|retract`. `apps/scanner`
   (`@ai-toolkit/scanner`) is the scheduled scan runner:
   `AITK_SCAN_REPOS` (JSON `[{repositoryId,url,projectId?,ref?}]`),
-  `AITK_SCAN_INTERVAL_MS` (default 1h), `AITK_SCAN_ONCE=1` for a single
-  pass. Each tick resolves the ref via `git ls-remote`
-  (`RepositoryIndexer.resolveRemoteHead`), indexes the pinned snapshot via
-  `indexRemote`, runs `deriveRecommendations`, and upserts through the
-  control plane (Postgres stores when `DATABASE_URL` is set; snapshot
-  tarballs cached via `AITK_OBJECT_STORE*`/`AITK*S3*\*`). Per-repo failures
-are isolated in the scan report. Productivity metrics:
+  `AITK_SCAN_AUTHORIZED=1` (explicit authorization to persist findings;
+  without it the scanner is report-only), `AITK_SCAN_INTERVAL_MS` (default 1h),
+  `AITK_SCAN_ONCE=1` for a single pass. Each tick resolves the ref via
+  `git ls-remote` (`RepositoryIndexer.resolveRemoteHead`), indexes the pinned
+  snapshot via `indexRemote`, runs `deriveRecommendations`,
+  `deriveTestQualityRecommendations`, drift and security-watch derivation,
+  and upserts through the control plane when authorized (Postgres stores when
+  `DATABASE_URL` is set; snapshot tarballs cached via
+  `AITK_OBJECT_STORE*`/`AITK*S3*\*`). Per-repo failures are isolated in the
+scan report. Productivity metrics:
 `ControlPlane.getProjectMetrics(projectId)`/`GET /v1/metrics?projectId=`
 compute longitudinal measures (durations, repair cycles, verification
 pass rate, publication rate) from the domain-event log — methodology is

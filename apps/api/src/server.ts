@@ -350,6 +350,7 @@ export function createApiServer(options: ApiServerOptions): Server {
               | 'unused-dependency'
               | 'security-advisory'
               | 'architecture-drift'
+              | 'test-quality'
               | null) ?? undefined,
         });
         return send(res, 200, { recommendations });
