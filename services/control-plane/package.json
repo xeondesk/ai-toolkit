@@ -35,6 +35,7 @@
   },
   "dependencies": {
     "@ai-toolkit/platform-agent-planner": "workspace:*",
+    "@ai-toolkit/platform-architecture-graph": "workspace:*",
     "@ai-toolkit/platform-contracts": "workspace:*",
     "@ai-toolkit/platform-domain": "workspace:*",
     "@ai-toolkit/platform-intelligence": "workspace:*",

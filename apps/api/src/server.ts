@@ -10,6 +10,7 @@ import {
   ApprovalRequestStateError,
   ApprovalRequiredError,
   ApprovalStateError,
+  ArchitectureGraphValidationError,
   IndependentReviewError,
   PlanCreationConflictError,
   PublicationStateError,
@@ -487,6 +488,95 @@ export function createApiServer(options: ApiServerOptions): Server {
         return send(res, 200, { memory });
       }
 
+      // --- Phase 6: architecture explorer (blueprint 04 §9) -----------
+
+      // GET /v1/architecture?projectId=... — stored graph summaries.
+      if (req.method === 'GET' && path === '/v1/architecture') {
+        const projectId = url.searchParams.get('projectId');
+        if (!projectId) {
+          return sendError(
+            res,
+            400,
+            'bad_request',
+            'projectId query parameter is required',
+          );
+        }
+        const graphs = await controlPlane.listArchitectureGraphs(projectId);
+        return send(res, 200, { graphs });
+      }
+
+      // GET /v1/architecture/graph?projectId=&repositoryId= — latest
+      // revision-pinned graph for one repository.
+      if (req.method === 'GET' && path === '/v1/architecture/graph') {
+        const projectId = url.searchParams.get('projectId');
+        const repositoryId = url.searchParams.get('repositoryId');
+        if (!projectId || !repositoryId) {
+          return sendError(
+            res,
+            400,
+            'bad_request',
+            'projectId and repositoryId query parameters are required',
+          );
+        }
+        const graph = await controlPlane.getArchitectureGraph({
+          projectId,
+          repositoryId,
+        });
+        if (!graph) {
+          return sendError(
+            res,
+            404,
+            'not_found',
+            'architecture graph not found',
+          );
+        }
+        return send(res, 200, { graph });
+      }
+
+      // GET /v1/architecture/impact?projectId=&repositoryId=&paths=a,b
+      // (repeated `path=` params are also accepted) — change-impact view
+      // over static import edges plus covering tests.
+      if (req.method === 'GET' && path === '/v1/architecture/impact') {
+        const projectId = url.searchParams.get('projectId');
+        const repositoryId = url.searchParams.get('repositoryId');
+        if (!projectId || !repositoryId) {
+          return sendError(
+            res,
+            400,
+            'bad_request',
+            'projectId and repositoryId query parameters are required',
+          );
+        }
+        const rawPaths = [
+          ...url.searchParams.getAll('path'),
+          ...(url.searchParams.get('paths')?.split(',') ?? []),
+        ]
+          .map(p => p.trim())
+          .filter(Boolean);
+        if (rawPaths.length === 0) {
+          return sendError(
+            res,
+            400,
+            'bad_request',
+            'paths query parameter is required',
+          );
+        }
+        const impact = await controlPlane.computeArchitectureImpact({
+          projectId,
+          repositoryId,
+          paths: rawPaths,
+        });
+        if (!impact) {
+          return sendError(
+            res,
+            404,
+            'not_found',
+            'architecture graph not found',
+          );
+        }
+        return send(res, 200, { impact });
+      }
+
       // GET /v1/approval-requests?status=pending&taskId=...
       // GET /v1/approval-requests/:id — request + bound candidate summary
       // POST /v1/approval-requests/:id/decision
@@ -662,6 +752,9 @@ export function createApiServer(options: ApiServerOptions): Server {
         return sendError(res, 409, 'conflict', error.message);
       }
       if (error instanceof ValidationError) {
+        return sendError(res, 400, 'validation_error', error.message);
+      }
+      if (error instanceof ArchitectureGraphValidationError) {
         return sendError(res, 400, 'validation_error', error.message);
       }
       if (

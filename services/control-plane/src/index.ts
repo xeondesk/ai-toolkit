@@ -7,5 +7,7 @@ export * from './pg-outbox';
 export * from './pg-intelligence';
 export * from './worker-registry';
 export * from './pg-worker-registry';
+export * from './architecture-graphs';
+export * from './pg-architecture-graphs';
 export * from './control-plane';
 export * from './metrics';

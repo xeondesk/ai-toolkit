@@ -1,6 +1,7 @@
 import {
   createControlPlane,
   createInMemoryTaskStore,
+  createPostgresArchitectureGraphStore,
   createPostgresIntelligenceStores,
   createPostgresOutbox,
   createPostgresTaskStore,
@@ -48,6 +49,12 @@ async function main(): Promise<void> {
     ? createPostgresWorkerRegistry({ connectionString: databaseUrl })
     : undefined;
 
+  // Phase 6 architecture explorer: scanner-published graphs (migration 0009)
+  // when DATABASE_URL is set, in-memory otherwise.
+  const architectureGraphs = databaseUrl
+    ? createPostgresArchitectureGraphStore({ connectionString: databaseUrl })
+    : undefined;
+
   const controlPlane = createControlPlane({
     store,
     producer: { service: 'api', identity: `api-${process.pid}` },
@@ -55,6 +62,7 @@ async function main(): Promise<void> {
     repositoryPathFor: publication?.repositoryPathFor,
     outbox: producerOutbox,
     workerRegistry,
+    architectureGraphs,
     intelligence: intelligence
       ? {
           recommendations: intelligence.recommendations,

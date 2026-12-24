@@ -64,6 +64,7 @@ export const CONSOLE_PAGE = `<!doctype html>
     <h2>Memories</h2><div id="memories"></div>
     <h2>Insights</h2>
     <div class="item" id="metrics-link">Productivity metrics</div>
+    <div class="item" id="architecture-link">Architecture explorer</div>
     <div class="item" id="new-task-link">+ New task</div>
   </nav>
   <section id="detail"><p class="muted">Select a task or approval request.</p></section>
@@ -272,6 +273,98 @@ async function showMetrics() {
   }
 }
 
+async function showArchitecture() {
+  const d = $('#detail');
+  if (!projectId) { d.innerHTML = '<p class="muted">set project id first</p>'; return; }
+  d.innerHTML = '<p class="muted">loading…</p>';
+  try {
+    const { graphs } = await api('/v1/architecture?projectId=' + encodeURIComponent(projectId));
+    if (!graphs.length) {
+      d.innerHTML = '<div class="card"><h2>Architecture explorer</h2>' +
+        '<p class="muted">No architecture graphs stored for this project yet — run the scanner with AITK_SCAN_AUTHORIZED=1.</p></div>';
+      return;
+    }
+    d.innerHTML = '<div class="card"><h2>Architecture explorer</h2><table>' +
+      '<tr><th>repository</th><th>revision</th><th>nodes</th><th>edges</th><th>updated</th></tr>' +
+      graphs.map(g => '<tr><td><button class="secondary" data-graph="' + esc(g.repositoryId) + '">' +
+        esc(g.repositoryId) + '</button></td><td class="muted">' + esc(short(g.revision)) + '</td>' +
+        '<td>' + g.nodeCount + '</td><td>' + g.edgeCount + '</td>' +
+        '<td class="muted">' + esc(g.updatedAt.slice(0, 19)) + '</td></tr>').join('') +
+      '</table></div><div id="arch-detail"></div>';
+    document.querySelectorAll('[data-graph]').forEach(el =>
+      el.onclick = () => showArchitectureGraph(el.dataset.graph));
+  } catch (e) {
+    d.innerHTML = '<p class="err">' + esc(e.message) + '</p>';
+  }
+}
+
+async function showArchitectureGraph(repositoryId) {
+  const host = $('#arch-detail') || $('#detail');
+  host.innerHTML = '<p class="muted">loading…</p>';
+  try {
+    const qs = 'projectId=' + encodeURIComponent(projectId) +
+      '&repositoryId=' + encodeURIComponent(repositoryId);
+    const { graph: stored } = await api('/v1/architecture/graph?' + qs);
+    const nodes = stored.graph.nodes || [];
+    const edges = stored.graph.edges || [];
+    const packages = nodes.filter(n => n.kind === 'package');
+    const deps = edges.filter(e => e.kind === 'depends_on' && e.to.startsWith('package:'));
+    const counts = {};
+    for (const n of nodes) counts[n.kind] = (counts[n.kind] || 0) + 1;
+    host.innerHTML =
+      '<div class="card"><dl class="kv">' +
+      '<dt>repository</dt><dd>' + esc(stored.repositoryId) + '</dd>' +
+      '<dt>revision</dt><dd>' + esc(stored.revision) + '</dd>' +
+      '<dt>schema</dt><dd>' + esc(stored.graph.schemaVersion) + '</dd>' +
+      '<dt>nodes / edges</dt><dd>' + nodes.length + ' / ' + edges.length + '</dd>' +
+      '<dt>by kind</dt><dd>' + Object.entries(counts).sort().map(([k, v]) => esc(k) + ': ' + v).join(', ') + '</dd>' +
+      '</dl></div>' +
+      '<div class="card"><h2>Packages &amp; internal dependencies</h2>' +
+      (packages.length ? '<table><tr><th>package</th><th>path</th><th>depends on</th></tr>' +
+        packages.map(p => {
+          const out = deps.filter(e => e.from === p.id).map(e => e.to.slice('package:'.length));
+          return '<tr><td>' + esc(p.label) + '</td><td class="muted">' + esc(p.path || '—') + '</td><td>' +
+            (out.length ? esc(out.sort().join(', ')) : '—') + '</td></tr>';
+        }).join('') + '</table>' : '<p class="muted">no package nodes</p>') +
+      '</div>' +
+      '<div class="card"><h2>Change impact</h2>' +
+      '<label for="impact-paths">Changed paths (comma separated, repository-relative)</label>' +
+      '<div class="row" style="margin-top:6px">' +
+      '<input id="impact-paths" size="48" placeholder="src/a.ts, src/b.ts">' +
+      '<button id="impact-run">Show impact</button><span class="muted" id="impact-status"></span></div>' +
+      '<div id="impact-result" aria-live="polite"></div></div>';
+    $('#impact-run').onclick = () => runImpact(stored.repositoryId);
+  } catch (e) {
+    host.innerHTML = '<p class="err">' + esc(e.message) + '</p>';
+  }
+}
+
+async function runImpact(repositoryId) {
+  const raw = $('#impact-paths').value.trim();
+  if (!raw) { $('#impact-status').textContent = 'enter at least one path'; return; }
+  const params = new URLSearchParams();
+  params.set('projectId', projectId);
+  params.set('repositoryId', repositoryId);
+  params.set('paths', raw);
+  $('#impact-status').textContent = 'computing…';
+  try {
+    const { impact } = await api('/v1/architecture/impact?' + params.toString());
+    $('#impact-status').textContent = '';
+    const rows = impact.byPath.map(p =>
+      '<tr><td>' + esc(p.path) + '</td><td>' + (p.exists ? 'found' : 'not in graph') + '</td>' +
+      '<td>' + p.directDependents.length + '</td><td>' + p.transitiveDependents.length + '</td>' +
+      '<td>' + p.coveringTests.length + '</td></tr>').join('');
+    $('#impact-result').innerHTML =
+      '<table><tr><th>path</th><th>status</th><th>direct dependents</th><th>transitive dependents</th><th>tests</th></tr>' +
+      rows + '</table>' +
+      '<div class="paths" style="margin-top:8px">' +
+      impact.impactedFiles.map(f => '<span>' + esc(f) + '</span>').join('') + '</div>' +
+      '<p class="muted">' + esc(impact.repositoryId) + ' @ ' + esc(short(impact.revision)) + '</p>';
+  } catch (e) {
+    $('#impact-status').innerHTML = '<span class="err">' + esc(e.message) + '</span>';
+  }
+}
+
 function showNewTaskForm() {
   const d = $('#detail');
   d.innerHTML =
@@ -416,6 +509,7 @@ $('#load').onclick = () => {
 };
 $('#project').value = projectId;
 $('#metrics-link').onclick = showMetrics;
+$('#architecture-link').onclick = showArchitecture;
 $('#new-task-link').onclick = showNewTaskForm;
 refresh();
 setInterval(refresh, 5000);

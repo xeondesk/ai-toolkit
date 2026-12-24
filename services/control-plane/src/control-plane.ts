@@ -52,6 +52,15 @@ import {
   type WorkerRegistration,
   type WorkerRegistry,
 } from './worker-registry';
+import {
+  computeArchitectureImpact,
+  createInMemoryArchitectureGraphStore,
+  type ArchitectureGraphSaveInput,
+  type ArchitectureGraphStore,
+  type ArchitectureGraphSummary,
+  type ArchitectureImpactReport,
+  type StoredArchitectureGraph,
+} from './architecture-graphs';
 
 /** Request handed to the injected publisher port. Structurally identical to
  *  the publisher service's `PublishRequest`. */
@@ -158,6 +167,13 @@ export interface ControlPlaneOptions {
    * DATABASE_URL is set so inventory is shared across processes.
    */
   workerRegistry?: WorkerRegistry;
+  /**
+   * Phase 6 architecture explorer store. Defaults to an in-memory
+   * implementation; composition roots inject
+   * `createPostgresArchitectureGraphStore` when DATABASE_URL is set so
+   * scanner-published graphs are visible to the API/console.
+   */
+  architectureGraphs?: ArchitectureGraphStore;
 }
 
 export interface ControlPlane {
@@ -291,6 +307,26 @@ export interface ControlPlane {
   heartbeatWorker(workerId: string, ttlMs?: number): Promise<WorkerRecord>;
   drainWorker(workerId: string): Promise<WorkerRecord | undefined>;
   listWorkers(options?: { now?: Date }): Promise<WorkerRecord[]>;
+  /**
+   * Phase 6 architecture explorer: persist the latest graph for a project's
+   * repository (newer scan replaces the prior graph), list stored graphs,
+   * and answer change-impact queries against a revision-pinned graph.
+   */
+  recordArchitectureGraph(
+    input: ArchitectureGraphSaveInput,
+  ): Promise<ArchitectureGraphSummary>;
+  listArchitectureGraphs(
+    projectId?: string,
+  ): Promise<ArchitectureGraphSummary[]>;
+  getArchitectureGraph(input: {
+    projectId: string;
+    repositoryId: string;
+  }): Promise<StoredArchitectureGraph | undefined>;
+  computeArchitectureImpact(input: {
+    projectId: string;
+    repositoryId: string;
+    paths: string[];
+  }): Promise<ArchitectureImpactReport | undefined>;
 }
 
 const STATUS_EVENT: Partial<Record<TaskStatus, DomainEventType>> = {
@@ -340,6 +376,9 @@ export function createControlPlane(options: ControlPlaneOptions): ControlPlane {
   const memoryStore = options.intelligence?.memories ?? createMemoryStore();
   const workerRegistry =
     options.workerRegistry ?? createInMemoryWorkerRegistry({ now: clock });
+  const architectureGraphs =
+    options.architectureGraphs ??
+    createInMemoryArchitectureGraphStore({ now: clock });
 
   function envelope(
     record: StoredTask,
@@ -1144,6 +1183,25 @@ export function createControlPlane(options: ControlPlaneOptions): ControlPlane {
     drainWorker: workerId => workerRegistry.drain(workerId),
 
     listWorkers: listOptions => workerRegistry.list(listOptions),
+
+    recordArchitectureGraph: input => architectureGraphs.save(input),
+
+    listArchitectureGraphs: projectId => architectureGraphs.list(projectId),
+
+    getArchitectureGraph: input =>
+      architectureGraphs.getLatest(input.projectId, input.repositoryId),
+
+    async computeArchitectureImpact(input) {
+      const stored = await architectureGraphs.getLatest(
+        input.projectId,
+        input.repositoryId,
+      );
+      if (!stored) return undefined;
+      return {
+        projectId: stored.projectId,
+        ...computeArchitectureImpact(stored.graph, input.paths),
+      };
+    },
   };
 
   return controlPlane;

@@ -28,6 +28,9 @@ Usage:
   aitk audit --project <id> [--limit <n>] [--json]
   aitk metrics --project <id> [--json]
   aitk worker status [--json]
+  aitk architecture list --project <id> [--json]
+  aitk architecture graph --project <id> --repository <id> [--json]
+  aitk architecture impact --project <id> --repository <id> --paths <a,b> [--json]
   aitk recommendations list [--project <id>] [--repo <id>] [--status <s>] [--kind <k>] [--json]
   aitk recommendations decide <id> --by <principal> (--acted|--dismissed) [--reason <text>] [--json]
   aitk memories list --project <id> [--status <s>] [--json]
@@ -183,6 +186,7 @@ export async function runCli(
       'approvals',
       'recommendations',
       'memories',
+      'architecture',
       'artifact',
       'pr',
     ].includes(command ?? '')
@@ -489,6 +493,33 @@ export async function runCli(
     const { data } = await api('GET', '/v1/workers');
     out(json, data);
     return 0;
+  }
+
+  if (command === 'architecture') {
+    if (sub === 'list') {
+      const projectId = requireFlag(flags, 'project');
+      const { data } = await api(
+        'GET',
+        `/v1/architecture?projectId=${encodeURIComponent(projectId)}`,
+      );
+      out(json, data);
+      return 0;
+    }
+    if (sub === 'graph' || sub === 'impact') {
+      const params = new URLSearchParams();
+      params.set('projectId', requireFlag(flags, 'project'));
+      params.set('repositoryId', requireFlag(flags, 'repository'));
+      if (sub === 'impact') {
+        params.set('paths', requireFlag(flags, 'paths'));
+      }
+      const { data } = await api(
+        'GET',
+        `/v1/architecture/${sub}?${params.toString()}`,
+      );
+      out(json, data);
+      return 0;
+    }
+    throw new Error(`unknown architecture subcommand: ${sub ?? '(none)'}`);
   }
 
   if (command === 'recommendations') {

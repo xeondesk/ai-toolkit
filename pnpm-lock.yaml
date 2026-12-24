@@ -148,6 +148,9 @@ importers:
       '@ai-toolkit/control-plane':
         specifier: workspace:*
         version: link:../../services/control-plane
+      '@ai-toolkit/platform-architecture-graph':
+        specifier: workspace:*
+        version: link:../../packages/platform/architecture-graph
       '@ai-toolkit/platform-contracts':
         specifier: workspace:*
         version: link:../../packages/platform/contracts
@@ -5455,6 +5458,9 @@ importers:
       '@ai-toolkit/platform-agent-planner':
         specifier: workspace:*
         version: link:../../packages/platform/agent-planner
+      '@ai-toolkit/platform-architecture-graph':
+        specifier: workspace:*
+        version: link:../../packages/platform/architecture-graph
       '@ai-toolkit/platform-contracts':
         specifier: workspace:*
         version: link:../../packages/platform/contracts

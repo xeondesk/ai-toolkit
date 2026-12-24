@@ -209,6 +209,55 @@ describe('aitk CLI grammar parity', () => {
     );
   });
 
+  it('queries the architecture explorer via aitk architecture', async () => {
+    responder = (_req, res) => send(res, 200, { ok: true });
+
+    expect(
+      await runCli(['architecture', 'list', '--project', 'proj_1', '--json']),
+    ).toBe(0);
+    expect(requests.at(-1)!.method).toBe('GET');
+    expect(requests.at(-1)!.url).toBe('/v1/architecture?projectId=proj_1');
+
+    expect(
+      await runCli([
+        'architecture',
+        'graph',
+        '--project',
+        'proj_1',
+        '--repository',
+        'repo_arch',
+        '--json',
+      ]),
+    ).toBe(0);
+    expect(requests.at(-1)!.url).toBe(
+      '/v1/architecture/graph?projectId=proj_1&repositoryId=repo_arch',
+    );
+
+    expect(
+      await runCli([
+        'architecture',
+        'impact',
+        '--project',
+        'proj_1',
+        '--repository',
+        'repo_arch',
+        '--paths',
+        'src/a.ts,src/b.ts',
+        '--json',
+      ]),
+    ).toBe(0);
+    expect(requests.at(-1)!.url).toBe(
+      '/v1/architecture/impact?projectId=proj_1&repositoryId=repo_arch&paths=src%2Fa.ts%2Csrc%2Fb.ts',
+    );
+
+    await expect(runCli(['architecture', 'bogus'])).rejects.toThrow(
+      'unknown architecture subcommand',
+    );
+    await expect(runCli(['architecture', 'list'])).rejects.toThrow(
+      'missing required flag --project',
+    );
+  });
+
   it('publishes draft PRs only and maps approval approve/reject to decisions', async () => {
     responder = (_req, res) => send(res, 200, { ok: true });
     await expect(runCli(['pr', 'create', 'task_1'])).rejects.toThrow(

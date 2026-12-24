@@ -98,7 +98,7 @@ continuous intelligence until their prerequisites are in place.
 - Apply migrations in order: `psql "$DATABASE_URL" -f infra/database/migrations/0001_init.sql`
   then `0002_task_store.sql`, `0003_worker_leases.sql`, `0004_publication_reservations.sql`,
   `0005_workflow_engine.sql`, `0006_approval_requests.sql`, `0007_intelligence.sql`,
-  `0008_workers.sql`
+  `0008_workers.sql`, `0009_architecture_graphs.sql`
   (or `docker exec -i aitk-postgres psql -U aitk -d aitk < <file>`).
 - `apps/api` uses the durable `createPostgresTaskStore` when `DATABASE_URL` is set,
   otherwise the in-memory dev store.
@@ -290,6 +290,24 @@ scan;`ScanReport.drift` counts drift-derived recs.
   candidate summary); audit feed from `GET /v1/audit?projectId=`. The UI
   also surfaces Phase 7 intelligence: a Recommendations panel (evidence,
   dismiss/act decisions) and a Memories panel (revalidate/retract).
+- Architecture explorer (Phase 6, blueprint 04 §9): the scanner builds the
+  architecture graph from its pinned `RepoIndex` (`buildArchitectureGraph`)
+  and, when `AITK_SCAN_AUTHORIZED=1` + `DATABASE_URL` are set, persists it via
+  `controlPlane.recordArchitectureGraph` (migration `0009_architecture_graphs.sql`,
+  table `architecture_graphs` — one latest graph per project+repository;
+  tenant-scoped, repos without `projectId` are skipped, save failures are
+  isolated). `services/control-plane` owns the `ArchitectureGraphStore` port
+  (`createInMemoryArchitectureGraphStore`,
+  `createPostgresArchitectureGraphStore`) and the control plane exposes
+  `recordArchitectureGraph`/`listArchitectureGraphs`/`getArchitectureGraph`/
+  `computeArchitectureImpact` (static import dependents + covering tests;
+  dot-segment paths rejected, cross-tenant lookups return nothing). API:
+  `GET /v1/architecture?projectId=`,
+  `GET /v1/architecture/graph?projectId=&repositoryId=`,
+  `GET /v1/architecture/impact?projectId=&repositoryId=&paths=a,b` (or repeated
+  `path=`). CLI: `aitk architecture list|graph|impact`. The console's
+  Architecture explorer panel lists stored repositories, shows package
+  dependencies from the graph, and runs the change-impact query.
 - Multi-agent evidence (Phase 4 slice): plan steps get typed
   `PlanStepAgentInput` (objective + truncated `upstream` dependency
   outcomes) from `@ai-toolkit/platform-agent-planner` `role-contracts`.
