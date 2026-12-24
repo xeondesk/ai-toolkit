@@ -418,6 +418,27 @@ function showNewTaskForm() {
   };
 }
 
+function renderTrace(trace) {
+  const rows = [];
+  const visit = (span, depth) => {
+    const duration = span.durationMs !== undefined ? ' <span class="muted">' + esc(span.durationMs) + 'ms</span>' : '';
+    const indent = '&nbsp;'.repeat(depth * 3);
+    const usage = span.usage
+      ? ' <span class="muted">(' + esc(span.usage.modelCalls) + ' model, ' + esc(span.usage.toolCalls) + ' tool, ' + esc(span.usage.inputTokens + span.usage.outputTokens) + ' tok)</span>'
+      : '';
+    rows.push(
+      '<tr><td>' + indent + '<span class="muted">' + esc(span.kind) + '</span> ' + esc(span.name) + '</td>' +
+      '<td>' + badge(span.status) + '</td>' + '<td>' + duration + usage + '</td></tr>'
+    );
+    for (const child of span.children || []) visit(child, depth + 1);
+  };
+  visit(trace.root, 0);
+  const s = trace.summary || {};
+  return '<div class="muted">trace ' + esc(trace.traceId) + ' · ' + esc(s.spanCount || 0) + ' spans' +
+    (s.durationMs !== undefined ? ' · ' + esc(s.durationMs) + 'ms' : '') + '</div>' +
+    '<table>' + rows.join('') + '</table>';
+}
+
 async function selectTask(taskId) {
   selectedTask = taskId;
   document.querySelectorAll('#tasks .item').forEach(el =>
@@ -442,7 +463,17 @@ async function selectTask(taskId) {
       (steps ? '<div class="card"><h2>Plan</h2><table><tr><th>step</th><th>role</th><th>kind</th></tr>' + steps + '</table></div>' : '') +
       '<div class="card"><h2>Events</h2><table>' +
       events.map(e => '<tr><td class="muted">' + esc(e.occurredAt.slice(11, 19)) + '</td><td>' + esc(e.eventType) + '</td></tr>').join('') +
-      '</table></div>';
+      '</table></div>' +
+      '<div class="card"><h2>Task trace</h2><div id="task-trace" class="muted">loading…</div></div>';
+    const traceRes = projectId
+      ? await api('/v1/tasks/' + encodeURIComponent(taskId) + '/trace?projectId=' + encodeURIComponent(projectId)).catch(() => null)
+      : null;
+    const traceEl = $('#task-trace');
+    if (traceEl) {
+      traceEl.innerHTML = traceRes?.trace
+        ? renderTrace(traceRes.trace)
+        : '<span class="muted">trace unavailable for this project</span>';
+    }
   } catch (e) {
     d.innerHTML = '<p class="err">' + esc(e.message) + '</p>';
   }

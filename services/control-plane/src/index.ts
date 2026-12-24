@@ -13,5 +13,6 @@ export * from './worker-pools';
 export * from './project-policies';
 export * from './pg-project-policies';
 export * from './usage';
+export * from './task-trace';
 export * from './control-plane';
 export * from './metrics';

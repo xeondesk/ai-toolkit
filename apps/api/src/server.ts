@@ -722,7 +722,7 @@ export function createApiServer(options: ApiServerOptions): Server {
       }
 
       const taskMatch = path.match(
-        /^\/v1\/tasks\/([^/]+)(\/(events\/stream|events|cancel|plan|artifacts|approvals|approval-requests|publish))?$/,
+        /^\/v1\/tasks\/([^/]+)(\/(events\/stream|events|cancel|plan|artifacts|approvals|approval-requests|publish|trace))?$/,
       );
       if (taskMatch) {
         const taskId = decodeURIComponent(taskMatch[1]);
@@ -761,6 +761,23 @@ export function createApiServer(options: ApiServerOptions): Server {
             return sendError(res, 404, 'not_found', 'plan not found');
           }
           return send(res, 200, { plan });
+        }
+
+        if (req.method === 'GET' && sub === 'trace') {
+          // Tenant-scoped canonical task trace. A task from another project
+          // is indistinguishable from a missing task (404).
+          const projectId = url.searchParams.get('projectId');
+          if (!projectId) {
+            return sendError(
+              res,
+              400,
+              'bad_request',
+              'projectId query parameter is required',
+            );
+          }
+          const trace = await controlPlane.getTaskTrace(projectId, taskId);
+          if (!trace) throw new TaskNotFoundError(taskId);
+          return send(res, 200, { trace });
         }
 
         if (req.method === 'GET' && sub === 'artifacts') {

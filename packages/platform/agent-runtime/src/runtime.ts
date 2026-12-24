@@ -1,13 +1,17 @@
-import type {
-  AgentAssignment,
-  AgentOutcome,
-  AgentUsage,
-  ToolRequest,
+import {
+  childTraceContext,
+  formatTraceparent,
+  type AgentAssignment,
+  type AgentOutcome,
+  type AgentUsage,
+  type ToolRequest,
+  type TraceContext,
 } from '@ai-toolkit/platform-contracts';
 import type {
   ModelMessage,
   ModelPort,
   ModelRequest,
+  ModelResponse,
   ModelToolCall,
   ModelToolSpec,
 } from '@ai-toolkit/platform-model-adapters';
@@ -40,6 +44,8 @@ export interface AgentRuntimeDeps {
   onEvent?: (event: AgentRuntimeEvent) => void;
   /** ID generator for tool call ids / invocation ids. */
   createId?: () => string;
+  /** Child span factory for model/tool call spans (injectable for tests). */
+  traceSpan?: (parent?: string) => TraceContext;
   now?: () => Date;
 }
 
@@ -48,9 +54,41 @@ export type AgentRuntimeEvent =
       type: 'model_call';
       assignment: AgentAssignment<unknown>;
       request: ModelRequest;
+      traceparent?: string;
+      spanId?: string;
+      startedAt: string;
     }
-  | { type: 'tool_request'; request: ToolRequest; decision: string }
-  | { type: 'tool_result'; invocationId: string; ok: boolean }
+  | {
+      type: 'model_result';
+      assignment: AgentAssignment<unknown>;
+      traceparent?: string;
+      spanId?: string;
+      modelRef: string;
+      finishReason: ModelResponse['finishReason'];
+      startedAt: string;
+      endedAt: string;
+      durationMs: number;
+      inputTokens?: number;
+      outputTokens?: number;
+      costMicros?: number;
+    }
+  | {
+      type: 'tool_request';
+      request: ToolRequest;
+      decision: string;
+      traceparent?: string;
+      spanId?: string;
+      startedAt: string;
+    }
+  | {
+      type: 'tool_result';
+      invocationId: string;
+      ok: boolean;
+      traceparent?: string;
+      spanId?: string;
+      endedAt: string;
+      durationMs: number;
+    }
   | { type: 'budget_exceeded'; which: string; limit: number; used: number }
   | { type: 'cancelled'; reason?: string };
 
@@ -94,6 +132,8 @@ export function createAgentRuntime(deps: AgentRuntimeDeps) {
   const now = deps.now ?? (() => new Date());
   const newId =
     deps.createId ?? (() => `call_${Math.random().toString(36).slice(2, 12)}`);
+  const newSpan =
+    deps.traceSpan ?? ((parent?: string) => childTraceContext(parent));
 
   return {
     async run<TInput, TOutput>(
@@ -161,6 +201,12 @@ export function createAgentRuntime(deps: AgentRuntimeDeps) {
             });
           }
         }
+        // Every model call is a child span of the agent run; its traceparent
+        // travels in the request to the adapter, gateway and provider.
+        const modelSpan = newSpan(assignment.traceparent);
+        const modelTraceparent = formatTraceparent(modelSpan);
+        const callStartedMs = now().getTime();
+        const callStartedAt = new Date(callStartedMs).toISOString();
         const request: ModelRequest = {
           modelRef: routed.modelRef ?? 'unrouted',
           messages: [...messages],
@@ -168,14 +214,32 @@ export function createAgentRuntime(deps: AgentRuntimeDeps) {
           tools,
           maxTokens: assignment.budget.maxTokens,
           deadlineAt: assignment.budget.deadlineAt,
-          traceparent: assignment.traceparent,
+          traceparent: modelTraceparent,
         };
         deps.onEvent?.({
           type: 'model_call',
           assignment: assignment as AgentAssignment<unknown>,
           request,
+          traceparent: modelTraceparent,
+          spanId: modelSpan.spanId,
+          startedAt: callStartedAt,
         });
         const response = await deps.model.generate(request, signal);
+        const callEndedMs = now().getTime();
+        deps.onEvent?.({
+          type: 'model_result',
+          assignment: assignment as AgentAssignment<unknown>,
+          traceparent: modelTraceparent,
+          spanId: modelSpan.spanId,
+          modelRef: request.modelRef,
+          finishReason: response.finishReason,
+          startedAt: callStartedAt,
+          endedAt: new Date(callEndedMs).toISOString(),
+          durationMs: Math.max(0, callEndedMs - callStartedMs),
+          inputTokens: response.usage?.inputTokens,
+          outputTokens: response.usage?.outputTokens,
+          costMicros: response.usage?.costMicros,
+        });
         budget.modelCalls++;
         budget.inputTokens += response.usage?.inputTokens ?? 0;
         budget.outputTokens += response.usage?.outputTokens ?? 0;
@@ -232,6 +296,10 @@ export function createAgentRuntime(deps: AgentRuntimeDeps) {
             });
             continue;
           }
+          const toolSpan = newSpan(assignment.traceparent);
+          const toolTraceparent = formatTraceparent(toolSpan);
+          const toolStartedMs = now().getTime();
+          const toolStartedAt = new Date(toolStartedMs).toISOString();
           const toolRequest: ToolRequest = {
             invocationId: newId(),
             taskId: assignment.taskId,
@@ -240,7 +308,8 @@ export function createAgentRuntime(deps: AgentRuntimeDeps) {
             capabilityVersion: tool.capability.version,
             input: call.input,
             idempotencyKey: `${assignment.agentRunId}:${call.id}`,
-            requestedAt: now().toISOString(),
+            requestedAt: toolStartedAt,
+            traceparent: toolTraceparent,
           };
           const { decision } = deps.broker.decide(
             {
@@ -257,6 +326,9 @@ export function createAgentRuntime(deps: AgentRuntimeDeps) {
             type: 'tool_request',
             request: toolRequest,
             decision: decision.decision,
+            traceparent: toolTraceparent,
+            spanId: toolSpan.spanId,
+            startedAt: toolStartedAt,
           });
 
           if (decision.decision !== 'allow') {
@@ -302,10 +374,15 @@ export function createAgentRuntime(deps: AgentRuntimeDeps) {
           const result = await (
             deps.executeTool ?? ((t, i, c) => t.handler(i, c))
           )(tool, call.input, ctx);
+          const toolEndedMs = now().getTime();
           deps.onEvent?.({
             type: 'tool_result',
             invocationId: toolRequest.invocationId,
             ok: result.ok,
+            traceparent: toolTraceparent,
+            spanId: toolSpan.spanId,
+            endedAt: new Date(toolEndedMs).toISOString(),
+            durationMs: Math.max(0, toolEndedMs - toolStartedMs),
           });
           messages.push({
             role: 'tool',

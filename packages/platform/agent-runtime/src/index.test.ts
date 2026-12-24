@@ -7,6 +7,7 @@ import {
   type ToolCapability,
 } from '@ai-toolkit/platform-tool-registry';
 import { createAgentRuntime } from './index';
+import type { AgentRuntimeEvent } from './index';
 import { createId } from '@ai-toolkit/platform-contracts';
 import type { AgentAssignment } from '@ai-toolkit/platform-contracts';
 
@@ -170,5 +171,122 @@ describe('agent runtime', () => {
     const runtime = createAgentRuntime(deps(model));
     const outcome = await runtime.run(assignment(), ac.signal);
     expect(outcome.status).toBe('cancelled');
+  });
+
+  it('propagates W3C traceparent through model and tool calls', async () => {
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const runSpanId = '00f067aa0ba902b7';
+    const runTraceparent = `00-${traceId}-${runSpanId}-01`;
+    const model = createFakeModelPort({
+      turns: [
+        {
+          response: {
+            text: '',
+            finishReason: 'tool_calls',
+            toolCalls: [
+              {
+                id: 'tc1',
+                capabilityId: 'filesystem.read_file',
+                input: { path: 'a.ts' },
+              },
+            ],
+          },
+        },
+        { response: { text: 'read it', finishReason: 'stop' } },
+      ],
+    });
+    const events: AgentRuntimeEvent[] = [];
+    const runtime = createAgentRuntime({
+      ...deps(model),
+      onEvent: event => events.push(event),
+    });
+    const outcome = await runtime.run(
+      assignment({ traceparent: runTraceparent }),
+      new AbortController().signal,
+    );
+    expect(outcome.status).toBe('completed');
+    // Request traceparent is a child span of the agent-run span in the same trace.
+    const modelTraceparent = model.calls[0]!.traceparent!;
+    expect(modelTraceparent.startsWith(`00-${traceId}-`)).toBe(true);
+    expect(modelTraceparent).not.toBe(runTraceparent);
+    expect(modelTraceparent.endsWith('-01')).toBe(true);
+
+    const calls = events.filter(e => e.type === 'model_call');
+    expect(calls).toHaveLength(2);
+    for (const call of calls) {
+      expect(call.type).toBe('model_call');
+      if (call.type !== 'model_call') continue;
+      expect(call.traceparent).toBe(call.request.traceparent);
+      expect(call.spanId).toMatch(/^[0-9a-f]{16}$/);
+      expect(call.startedAt).toBeTruthy();
+    }
+    expect(events.filter(e => e.type === 'model_result')).toHaveLength(2);
+    const toolRequest = events.find(e => e.type === 'tool_request');
+    expect(toolRequest?.type).toBe('tool_request');
+    if (toolRequest?.type === 'tool_request') {
+      expect(toolRequest.request.traceparent).toBe(toolRequest.traceparent);
+      expect(toolRequest.traceparent?.startsWith(`00-${traceId}-`)).toBe(true);
+      expect(toolRequest.spanId).toMatch(/^[0-9a-f]{16}$/);
+    }
+    const toolResult = events.find(e => e.type === 'tool_result');
+    expect(toolResult?.type).toBe('tool_result');
+    if (toolResult?.type === 'tool_result') {
+      expect(toolResult.ok).toBe(true);
+      expect(toolResult.spanId).toBe(
+        toolRequest?.type === 'tool_request' ? toolRequest.spanId : undefined,
+      );
+      expect(typeof toolResult.durationMs).toBe('number');
+      expect(toolResult.endedAt).toBeTruthy();
+    }
+  });
+
+  it('marks denied tool calls without executing a span result', async () => {
+    const secretCap: ToolCapability = {
+      id: 'secrets.read',
+      version: '1.0',
+      description: 'secret store',
+      inputSchema: {},
+      risk: 'secret',
+      sandboxedOnly: true,
+    };
+    const registry = createToolRegistry([
+      {
+        capability: secretCap,
+        handler: async () => ({ ok: true, output: 'secret' }),
+      },
+    ]);
+    const broker = createPolicyBroker({ workspaceRoot: '/ws' });
+    const model = createFakeModelPort({
+      turns: [
+        {
+          response: {
+            text: '',
+            finishReason: 'tool_calls',
+            toolCalls: [{ id: 'tc1', capabilityId: 'secrets.read', input: {} }],
+          },
+        },
+        { response: { text: 'ok', finishReason: 'stop' } },
+      ],
+    });
+    const events: AgentRuntimeEvent[] = [];
+    const runtime = createAgentRuntime({
+      model,
+      resolveTool: id => registry.get(id),
+      broker,
+      buildPrompt: () => [{ role: 'user' as const, content: 'do the task' }],
+      onEvent: event => events.push(event),
+    });
+    await runtime.run(
+      assignment({ allowedCapabilities: ['secrets.read'] }),
+      new AbortController().signal,
+    );
+    const request = events.find(e => e.type === 'tool_request');
+    expect(request?.type).toBe('tool_request');
+    if (request?.type === 'tool_request') {
+      expect(request.decision).toBe('deny');
+      expect(request.traceparent).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
+      expect(request.spanId).toMatch(/^[0-9a-f]{16}$/);
+    }
+    expect(events.filter(e => e.type === 'tool_result')).toHaveLength(0);
   });
 });

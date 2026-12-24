@@ -1,9 +1,13 @@
 import {
   ARTIFACT_SCHEMA_VERSION,
+  childTraceContext,
   createId,
+  createTraceContext,
   EVENT_SCHEMA_VERSION,
+  formatTraceparent,
   ID_PREFIXES,
   isTerminalTaskStatus,
+  resolveTraceRoot,
   type ApprovalRequest,
   type ApprovalRequestDecision,
   type ApprovalRequestStatus,
@@ -15,6 +19,7 @@ import {
   type TaskArtifact,
   type TaskSpec,
   type TaskStatus,
+  type TaskTrace,
   type VerificationManifest,
 } from '@ai-toolkit/platform-contracts';
 import {
@@ -83,6 +88,7 @@ import {
   type ResolvedUsageWindow,
   type UsageWindowOptions,
 } from './usage';
+import { computeTaskTrace } from './task-trace';
 
 /** Request handed to the injected publisher port. Structurally identical to
  *  the publisher service's `PublishRequest`. */
@@ -357,6 +363,15 @@ export interface ControlPlane {
     options?: UsageWindowOptions,
   ): Promise<ProjectUsageReport>;
   /**
+   * Canonical task trace (task → plan → step → agent-run → model/tool call,
+   * plus verification and publication spans), tenant scoped: returns
+   * `undefined` when the task does not exist or belongs to another project.
+   */
+  getTaskTrace(
+    projectId: string,
+    taskId: string,
+  ): Promise<TaskTrace | undefined>;
+  /**
    * Phase 6 architecture explorer: persist the latest graph for a project's
    * repository (newer scan replaces the prior graph), list stored graphs,
    * and answer change-impact queries against a revision-pinned graph.
@@ -576,12 +591,29 @@ export function createControlPlane(options: ControlPlaneOptions): ControlPlane {
     };
   }
 
+  /** Event span: every task event is a child span of the task root span. */
+  function eventTraceSpan(record: StoredTask): {
+    traceId: string;
+    spanId: string;
+    parentSpanId: string;
+  } {
+    const root = resolveTraceRoot(record.events, record.task.taskId);
+    const child = childTraceContext(formatTraceparent(root));
+    return {
+      traceId: root.traceId,
+      spanId: child.spanId,
+      parentSpanId: root.spanId,
+    };
+  }
+
   function envelope(
     record: StoredTask,
     eventType: DomainEventType,
     payload: Record<string, unknown>,
+    explicitSpan?: { traceId: string; spanId: string; parentSpanId?: string },
   ): EventEnvelope {
     const task = record.task;
+    const span = explicitSpan ?? eventTraceSpan(record);
     return {
       eventId: createId(ID_PREFIXES.event),
       eventType,
@@ -591,6 +623,9 @@ export function createControlPlane(options: ControlPlaneOptions): ControlPlane {
       aggregateType: 'task',
       aggregateId: task.taskId,
       correlationId: task.taskId,
+      traceId: span.traceId,
+      spanId: span.spanId,
+      ...(span.parentSpanId ? { parentSpanId: span.parentSpanId } : {}),
       producer,
       payload: { status: task.status, version: task.version, ...payload },
     };
@@ -633,6 +668,7 @@ export function createControlPlane(options: ControlPlaneOptions): ControlPlane {
       aggregateId,
       correlationId: task.taskId,
       causationId,
+      ...eventTraceSpan(record),
       producer,
       payload,
     };
@@ -914,7 +950,19 @@ export function createControlPlane(options: ControlPlaneOptions): ControlPlane {
           : request;
       const task = createTask(effective);
       const record: StoredTask = { task, events: [] };
-      const event = envelope(record, 'task.submitted', {});
+      // The submitted event carries the task's root trace span; every later
+      // event, agent run, model call, tool call and verification span is
+      // parented under it.
+      const root = createTraceContext();
+      const event = envelope(
+        record,
+        'task.submitted',
+        {},
+        {
+          traceId: root.traceId,
+          spanId: root.spanId,
+        },
+      );
       if (store.insertWithEvents) {
         await store.insertWithEvents(record, [event]);
       } else {
@@ -1426,6 +1474,22 @@ export function createControlPlane(options: ControlPlaneOptions): ControlPlane {
       const policy = await policyStore.get(id);
       const { report } = await computeUsageForProject(id, policy, usageOptions);
       return report;
+    },
+
+    async getTaskTrace(projectId, taskId) {
+      const stored = await store.get(taskId);
+      if (!stored || stored.task.projectId !== projectId) return undefined;
+      const [plan, artifacts] = await Promise.all([
+        store.getPlan(taskId),
+        store.listArtifacts(taskId),
+      ]);
+      return computeTaskTrace({
+        projectId,
+        stored,
+        plan,
+        artifacts,
+        now: clock(),
+      });
     },
 
     recordArchitectureGraph: input => architectureGraphs.save(input),

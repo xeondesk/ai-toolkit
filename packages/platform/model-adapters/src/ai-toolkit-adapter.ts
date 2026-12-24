@@ -168,6 +168,11 @@ export function createAiToolkitModelPort(
           maxOutputTokens: request.maxTokens,
           temperature: request.temperature,
           abortSignal: abort.signal,
+          // Propagate W3C trace context across the provider boundary — SDK
+          // providers and the gateway forward request headers upstream.
+          ...(request.traceparent
+            ? { headers: { traceparent: request.traceparent } }
+            : {}),
         });
 
         // A provider may resolve normally after honoring the abort signal —

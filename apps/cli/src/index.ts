@@ -12,6 +12,7 @@ Usage:
   aitk task show <task-id> [--json]
   aitk task list --project <id> [--json]
   aitk task logs <task-id> [--follow] [--json]
+  aitk task trace <task-id> --project <id> [--json]
   aitk task cancel <task-id> [--json]
   aitk task artifacts <task-id> [--json]
   aitk task approve <task-id> --by <principal> [--expires <iso>] [--json]
@@ -128,6 +129,58 @@ interface ArtifactSummary {
   artifactId?: string;
   kind: string;
   content?: string;
+}
+
+interface TraceSpanView {
+  spanId: string;
+  kind: string;
+  name: string;
+  status: string;
+  durationMs?: number;
+  children?: TraceSpanView[];
+}
+
+interface TaskTraceView {
+  traceId: string;
+  taskId: string;
+  root: TraceSpanView;
+  summary?: {
+    spanCount: number;
+    durationMs?: number;
+    usage?: {
+      modelCalls: number;
+      toolCalls: number;
+      inputTokens: number;
+      outputTokens: number;
+      costMicros: number;
+    };
+  };
+}
+
+/** Renders a task trace tree for the terminal (two-space per level). */
+function formatTaskTrace(trace: TaskTraceView): string {
+  const lines = [`trace ${trace.traceId} (task ${trace.taskId})`];
+  const visit = (span: TraceSpanView, depth: number): void => {
+    const duration =
+      span.durationMs !== undefined ? ` ${span.durationMs}ms` : '';
+    lines.push(
+      `${'  '.repeat(depth + 1)}${span.kind} ${span.name} [${span.status}]${duration} (${span.spanId})`,
+    );
+    for (const child of span.children ?? []) visit(child, depth + 1);
+  };
+  visit(trace.root, 0);
+  const summary = trace.summary;
+  if (summary) {
+    const usage = summary.usage;
+    lines.push(
+      `summary: ${summary.spanCount} spans` +
+        (summary.durationMs !== undefined ? `, ${summary.durationMs}ms` : '') +
+        (usage
+          ? `, ${usage.modelCalls} model calls, ${usage.toolCalls} tool calls, ${usage.inputTokens + usage.outputTokens} tokens, ${usage.costMicros} micros`
+          : ''),
+    );
+  }
+  return lines.join('\n');
 }
 
 function requireFlag(flags: Map<string, string>, name: string): string {
@@ -271,6 +324,22 @@ export async function runCli(
         `/v1/tasks/${encodeURIComponent(id)}/events`,
       );
       out(json, data);
+      return 0;
+    }
+    if (sub === 'trace') {
+      const id = positional[0];
+      if (!id) throw new Error('task id required');
+      const projectId = requireFlag(flags, 'project');
+      const { data } = await api(
+        'GET',
+        `/v1/tasks/${encodeURIComponent(id)}/trace?projectId=${encodeURIComponent(projectId)}`,
+      );
+      const trace = (data as { trace: TaskTraceView }).trace;
+      if (json) {
+        out(true, trace);
+      } else {
+        console.log(formatTaskTrace(trace));
+      }
       return 0;
     }
     if (sub === 'list') {
