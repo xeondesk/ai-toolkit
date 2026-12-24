@@ -46,6 +46,12 @@ import {
   computeProjectMetrics,
   type ProjectProductivityReport,
 } from './metrics';
+import {
+  createInMemoryWorkerRegistry,
+  type WorkerRecord,
+  type WorkerRegistration,
+  type WorkerRegistry,
+} from './worker-registry';
 
 /** Request handed to the injected publisher port. Structurally identical to
  *  the publisher service's `PublishRequest`. */
@@ -146,6 +152,12 @@ export interface ControlPlaneOptions {
   outbox?: {
     append(events: EventEnvelope[]): Promise<void>;
   };
+  /**
+   * Phase 5 worker registry. Defaults to an in-memory implementation;
+   * composition roots inject `createPostgresWorkerRegistry` when
+   * DATABASE_URL is set so inventory is shared across processes.
+   */
+  workerRegistry?: WorkerRegistry;
 }
 
 export interface ControlPlane {
@@ -271,6 +283,14 @@ export interface ControlPlane {
    * domain-event log (see `metrics.ts` for methodology).
    */
   getProjectMetrics(projectId: string): Promise<ProjectProductivityReport>;
+  /**
+   * Phase 5 worker registry: identity/capability registration + heartbeats
+   * with derived health (`online` | `stale` | `draining`).
+   */
+  registerWorker(input: WorkerRegistration): Promise<WorkerRecord>;
+  heartbeatWorker(workerId: string, ttlMs?: number): Promise<WorkerRecord>;
+  drainWorker(workerId: string): Promise<WorkerRecord | undefined>;
+  listWorkers(options?: { now?: Date }): Promise<WorkerRecord[]>;
 }
 
 const STATUS_EVENT: Partial<Record<TaskStatus, DomainEventType>> = {
@@ -318,6 +338,8 @@ export function createControlPlane(options: ControlPlaneOptions): ControlPlane {
   const recommendationStore =
     options.intelligence?.recommendations ?? createRecommendationStore();
   const memoryStore = options.intelligence?.memories ?? createMemoryStore();
+  const workerRegistry =
+    options.workerRegistry ?? createInMemoryWorkerRegistry({ now: clock });
 
   function envelope(
     record: StoredTask,
@@ -1113,6 +1135,15 @@ export function createControlPlane(options: ControlPlaneOptions): ControlPlane {
       const tasks = await store.listByProject(projectId);
       return computeProjectMetrics(projectId, tasks, clock().toISOString());
     },
+
+    registerWorker: input => workerRegistry.register(input),
+
+    heartbeatWorker: (workerId, ttlMs) =>
+      workerRegistry.heartbeat(workerId, ttlMs),
+
+    drainWorker: workerId => workerRegistry.drain(workerId),
+
+    listWorkers: listOptions => workerRegistry.list(listOptions),
   };
 
   return controlPlane;

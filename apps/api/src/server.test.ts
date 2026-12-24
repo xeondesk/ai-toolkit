@@ -667,3 +667,41 @@ describe('intelligence API', () => {
     expect((await fetch(`${url}/v1/memories`)).status).toBe(400);
   });
 });
+
+describe('worker inventory API', () => {
+  it('lists registered workers with normalized capabilities and derived health', async () => {
+    const { controlPlane, url } = await startApi();
+    await controlPlane.registerWorker({
+      workerId: 'worker_api_1',
+      capabilities: ['linux', 'gpu', 'linux'],
+      version: '0.1.0',
+      metadata: { pid: '42' },
+    });
+
+    const response = await fetch(`${url}/v1/workers`);
+    expect(response.status).toBe(200);
+    const { workers } = (await response.json()) as {
+      workers: {
+        workerId: string;
+        capabilities: string[];
+        state: string;
+        health: string;
+        version?: string;
+      }[];
+    };
+    expect(workers).toHaveLength(1);
+    expect(workers[0]).toMatchObject({
+      workerId: 'worker_api_1',
+      capabilities: ['gpu', 'linux'],
+      state: 'active',
+      health: 'online',
+      version: '0.1.0',
+    });
+
+    await controlPlane.drainWorker('worker_api_1');
+    const drained = (await (await fetch(`${url}/v1/workers`)).json()) as {
+      workers: { health: string }[];
+    };
+    expect(drained.workers[0]?.health).toBe('draining');
+  });
+});

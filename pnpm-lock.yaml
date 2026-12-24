@@ -206,6 +206,9 @@ importers:
       '@ai-toolkit/platform-object-store':
         specifier: workspace:*
         version: link:../../packages/platform/object-store
+      '@ai-toolkit/platform-sandbox':
+        specifier: workspace:*
+        version: link:../../packages/platform/sandbox
       '@ai-toolkit/platform-workflow':
         specifier: workspace:*
         version: link:../../packages/platform/workflow

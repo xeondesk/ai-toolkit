@@ -313,6 +313,13 @@ export function createApiServer(options: ApiServerOptions): Server {
         return send(res, 200, { events });
       }
 
+      // GET /v1/workers — admin worker inventory (blueprint `09` §1): worker
+      // identities, advertised capabilities and derived health.
+      if (req.method === 'GET' && path === '/v1/workers') {
+        const workers = await controlPlane.listWorkers();
+        return send(res, 200, { workers });
+      }
+
       // GET /v1/metrics?projectId=... — Phase 7 productivity metrics over
       // the project's domain-event log (methodology documented in payload).
       if (req.method === 'GET' && path === '/v1/metrics') {

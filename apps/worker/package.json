@@ -43,6 +43,7 @@
     "@ai-toolkit/platform-model-adapters": "workspace:*",
     "@ai-toolkit/platform-model-router": "workspace:*",
     "@ai-toolkit/platform-object-store": "workspace:*",
+    "@ai-toolkit/platform-sandbox": "workspace:*",
     "@ai-toolkit/platform-workflow": "workspace:*",
     "@ai-toolkit/provider": "workspace:*",
     "@ai-toolkit/verification-service": "workspace:*",

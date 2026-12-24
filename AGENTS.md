@@ -97,7 +97,8 @@ continuous intelligence until their prerequisites are in place.
   (credentials `aitk`/`aitk`, db `aitk`, port 5432).
 - Apply migrations in order: `psql "$DATABASE_URL" -f infra/database/migrations/0001_init.sql`
   then `0002_task_store.sql`, `0003_worker_leases.sql`, `0004_publication_reservations.sql`,
-  `0005_workflow_engine.sql`, `0006_approval_requests.sql`
+  `0005_workflow_engine.sql`, `0006_approval_requests.sql`, `0007_intelligence.sql`,
+  `0008_workers.sql`
   (or `docker exec -i aitk-postgres psql -U aitk -d aitk < <file>`).
 - `apps/api` uses the durable `createPostgresTaskStore` when `DATABASE_URL` is set,
   otherwise the in-memory dev store.
@@ -197,6 +198,20 @@ continuous intelligence until their prerequisites are in place.
   `AITK_WORKSPACES_DIR`, `AITK_WORKSPACE_IMAGE`, `AITK_CONTAINER_NETWORK`,
   `AITK_CONTAINER_MEMORY_MB`, `AITK_CONTAINER_CPUS` tune it. Default is
   `git-worktree` (dev); unknown backend/network values fail closed.
+- Worker registry (Phase 5 identity): `services/control-plane` defines the
+  `WorkerRegistry` port with `createInMemoryWorkerRegistry` and
+  `createPostgresWorkerRegistry` (migration `0008_workers.sql`, table
+  `workers`), wired through control plane
+  `registerWorker`/`heartbeatWorker`/`drainWorker`/`listWorkers`. Health is
+  derived on read (`online` = active + unexpired, `stale` = expired,
+  `draining` = terminal for the process identity; re-register is a restart),
+  and heartbeats for unknown workers fail closed
+  (`WorkerNotRegisteredError`). `apps/worker` registers at startup
+  (`AITK_WORKER_ID` or a generated `worker_<uuid>`,
+  `AITK_WORKER_CAPABILITIES`, `AITK_WORKER_VERSION`,
+  `AITK_WORKER_HEARTBEAT_MS`; TTL = max(30s, 3× interval)), heartbeats while
+  polling, and drains on shutdown. API `GET /v1/workers` returns the
+  inventory; CLI `aitk worker status [--json]`.
 - Remote cache: `packages/platform/object-store/src/cache.ts` provides a
   content-addressed `RemoteCache` over `ObjectStore` — keys include tenant
   scope, toolchain fingerprint, and input hashes; sha256 integrity envelopes
