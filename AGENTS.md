@@ -155,6 +155,18 @@ continuous intelligence until their prerequisites are in place.
   `workflow_step_attempts`, fencing-guarded commits, and cooperative
   cancellation. Its crash-injection suite is DATABASE_URL-gated the same way:
   `DATABASE_URL=postgres://aitk:aitk@localhost:5432/aitk pnpm --filter @ai-toolkit/durable-workflow-engine test`.
+- `apps/vscode` (`aitk-vscode`, VS Code >= 1.95) is the Phase 6 IDE extension:
+  Activity Bar views `aitk.tasks`/`aitk.approvals` and commands
+  `aitk.connect|submitTask|refresh|openTask|openApproval|showAudit|showMetrics`.
+  Connection uses `aitk.apiUrl`/`aitk.projectId` settings (plus
+  `aitk.decidedBy`/`aitk.refreshIntervalMs`) and keeps the bearer token in VS
+  Code SecretStorage; `AITK_API_URL`/`AITK_API_TOKEN`/`AITK_PROJECT_ID` override
+  it. Approval webviews show the exact bound candidate and re-fetch +
+  re-validate that snapshot before posting a decision (fail closed if the
+  candidate changed). Build with `pnpm --dir apps/vscode build` (bundles
+  `@ai-toolkit/platform-contracts`; `vscode` stays external); test with
+  `pnpm --dir apps/vscode test` (tests alias `vscode` to
+  `src/test/vscode-stub.ts` and exercise activation against a mock HTTP API).
 - Evaluation baseline: `agent-evals` ships a versioned JSON dataset
   (`datasets/v1/core.json`), `loadEvalDataset`/`datasetToEvalCases`,
   `runEvalBaseline` (dataset-tagged report) and `compareEvalReports`

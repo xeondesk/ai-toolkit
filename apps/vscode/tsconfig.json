@@ -1,0 +1,15 @@
+{
+  "extends": "../../tools/tsconfig/ts-library.json",
+  "compilerOptions": {
+    "composite": true,
+    "rootDir": "src",
+    "outDir": "dist",
+    "types": ["node", "vscode"]
+  },
+  "exclude": ["dist", "node_modules", "tsup.config.ts"],
+  "references": [
+    {
+      "path": "../../packages/platform/contracts"
+    }
+  ]
+}
