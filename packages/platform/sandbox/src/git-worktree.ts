@@ -8,8 +8,9 @@ import {
   stat,
   writeFile,
 } from 'node:fs/promises';
-import { join, normalize, resolve, sep } from 'node:path';
+import { join, normalize, posix, resolve, sep } from 'node:path';
 import { tmpdir } from 'node:os';
+import { resolveShellCommand } from './shell';
 import type {
   CandidateIdentity,
   CommandOptions,
@@ -78,9 +79,19 @@ async function gitRaw(worktree: string, args: string[]): Promise<string> {
   return res.stdout;
 }
 
-function safeJoin(root: string, path: string): string {
+function safeJoin(
+  root: string,
+  path: string,
+  platform: NodeJS.Platform = process.platform,
+): string {
   const resolved = resolve(root, normalize(path));
-  if (resolved !== root && !resolved.startsWith(root + sep)) {
+  const prefix = root + sep;
+  // Windows paths are case-insensitive (drive letters and directory casing).
+  const within =
+    platform === 'win32'
+      ? resolved.toLowerCase().startsWith(prefix.toLowerCase())
+      : resolved.startsWith(prefix);
+  if (resolved !== root && !within) {
     throw new Error(`path escapes workspace root: ${path}`);
   }
   return resolved;
@@ -92,9 +103,16 @@ function safeJoin(root: string, path: string): string {
  * host — use the container backend for untrusted code (decision D3).
  */
 export function createGitWorktreeBackend(
-  options: { workspacesDir?: string } = {},
+  options: {
+    workspacesDir?: string;
+    /** Override for tests; defaults to the host platform. */
+    platform?: NodeJS.Platform;
+  } = {},
 ): WorkspaceBackend {
   const baseDir = options.workspacesDir ?? join(tmpdir(), 'aitk-workspaces');
+  const platform = options.platform ?? process.platform;
+  const joinSafe = (root: string, path: string) =>
+    safeJoin(root, path, platform);
 
   const workspacePort = (root: string, spec: WorkspaceSpec): WorkspacePort => ({
     backend: 'git-worktree',
@@ -103,12 +121,13 @@ export function createGitWorktreeBackend(
     async exec(command, opts: CommandOptions = {}) {
       const started = Date.now();
       const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+      const shell = resolveShellCommand(command, platform);
       const res = await new Promise<CommandResult>(resolvePromise => {
         execFile(
-          'sh',
-          ['-c', command],
+          shell.file,
+          shell.args,
           {
-            cwd: opts.cwd ? safeJoin(root, opts.cwd) : root,
+            cwd: opts.cwd ? joinSafe(root, opts.cwd) : root,
             timeout: timeoutMs,
             maxBuffer: MAX_OUTPUT * 2,
             env: { ...process.env, ...opts.env },
@@ -133,17 +152,17 @@ export function createGitWorktreeBackend(
     },
 
     async readFile(path) {
-      return readFile(safeJoin(root, path), 'utf8');
+      return readFile(joinSafe(root, path), 'utf8');
     },
 
     async writeFile(path, content) {
-      const target = safeJoin(root, path);
+      const target = joinSafe(root, path);
       await mkdir(join(target, '..'), { recursive: true });
       await writeFile(target, content);
     },
 
     async listDir(path = '.') {
-      const dir = safeJoin(root, path);
+      const dir = joinSafe(root, path);
       const entries = await readdir(dir, { withFileTypes: true });
       const out: FileEntry[] = [];
       for (const e of entries) {
@@ -153,7 +172,15 @@ export function createGitWorktreeBackend(
           : e.isSymbolicLink()
             ? 'symlink'
             : 'file';
-        out.push({ path: join(path === '.' ? '' : path, e.name), type });
+        // Workspace paths are repo-relative POSIX paths on every platform so
+        // candidate identities and policy path matching agree cross-platform.
+        out.push({
+          path: posix.join(
+            path === '.' ? '' : path.replace(/\\/g, '/'),
+            e.name,
+          ),
+          type,
+        });
       }
       return out.sort((a, b) => a.path.localeCompare(b.path));
     },

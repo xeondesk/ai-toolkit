@@ -62,6 +62,9 @@ export const CONSOLE_PAGE = `<!doctype html>
     <h2>Audit</h2><div id="audit"></div>
     <h2>Recommendations</h2><div id="recs"></div>
     <h2>Memories</h2><div id="memories"></div>
+    <h2>Project</h2>
+    <div class="item" id="policy-link">Project policies</div>
+    <div class="item" id="usage-link">Usage report</div>
     <h2>Insights</h2>
     <div class="item" id="metrics-link">Productivity metrics</div>
     <div class="item" id="architecture-link">Architecture explorer</div>
@@ -492,6 +495,141 @@ async function decide(requestId, decision) {
   }
 }
 
+function csv(value) {
+  return String(value || '').split(',').map(v => v.trim()).filter(Boolean);
+}
+function numOrUndef(value) {
+  const trimmed = String(value || '').trim();
+  if (!trimmed) return undefined;
+  return Number(trimmed);
+}
+function usd(micros) {
+  return '$' + (Number(micros || 0) / 1000000).toFixed(4);
+}
+
+async function showPolicy() {
+  const d = $('#detail');
+  if (!projectId) { d.innerHTML = '<p class="muted">Enter a project id first.</p>'; return; }
+  try {
+    const data = await api('/v1/policies?projectId=' + encodeURIComponent(projectId));
+    const p = data.policy || {};
+    const q = p.quota || {};
+    const approval = p.requirePublicationApproval === true ? 'true' : (p.requirePublicationApproval === false ? 'false' : '');
+    d.innerHTML = '<div class="card"><h2>Project policies</h2>' +
+      '<p class="muted">Guardrails enforced on task submission and publication for ' + esc(projectId) + '.</p>' +
+      '<div class="kv">' +
+      '<dt>allowed providers</dt><dd><input id="pol-providers" size="44" placeholder="openai,anthropic (empty = no restriction)" value="' + esc((p.allowedProviders || []).join(', ')) + '"></dd>' +
+      '<dt>allowed network</dt><dd><input id="pol-network" size="44" placeholder="deny_by_default,allowlist" value="' + esc((p.allowedNetworkPolicies || []).join(', ')) + '"></dd>' +
+      '<dt>required capabilities</dt><dd><input id="pol-caps" size="44" placeholder="os:linux,sandbox:container" value="' + esc((p.requiredWorkerCapabilities || []).join(', ')) + '"></dd>' +
+      '<dt>publication approval</dt><dd><select id="pol-approval"><option value=""' + (approval === '' ? ' selected' : '') + '>inherit task policy</option><option value="true"' + (approval === 'true' ? ' selected' : '') + '>always require</option><option value="false"' + (approval === 'false' ? ' selected' : '') + '>not required</option></select></dd>' +
+      '<dt>max task cost (micros)</dt><dd><input id="pol-cost" size="18" value="' + esc(p.maxTaskCostMicros ?? '') + '"></dd>' +
+      '<dt>max deadline (seconds)</dt><dd><input id="pol-deadline" size="18" value="' + esc(p.maxTaskDeadlineSeconds ?? '') + '"></dd>' +
+      '<dt>max concurrent tasks</dt><dd><input id="pol-concurrent" size="18" value="' + esc(p.maxConcurrentTasks ?? '') + '"></dd>' +
+      '<dt>quota window</dt><dd><select id="pol-qwindow"><option value=""' + (!q.window ? ' selected' : '') + '>month (default)</option><option value="day"' + (q.window === 'day' ? ' selected' : '') + '>day (rolling 24h)</option><option value="month"' + (q.window === 'month' ? ' selected' : '') + '>month (rolling 30d)</option><option value="total"' + (q.window === 'total' ? ' selected' : '') + '>total</option></select></dd>' +
+      '<dt>quota max tasks</dt><dd><input id="pol-qtasks" size="18" value="' + esc(q.maxTasks ?? '') + '"></dd>' +
+      '<dt>quota max compute min</dt><dd><input id="pol-qcompute" size="18" value="' + esc(q.maxComputeMinutes ?? '') + '"></dd>' +
+      '<dt>quota max tokens</dt><dd><input id="pol-qtokens" size="18" value="' + esc(q.maxTokens ?? '') + '"></dd>' +
+      '<dt>quota max spend (micros)</dt><dd><input id="pol-qspend" size="18" value="' + esc(q.maxModelSpendMicros ?? '') + '"></dd>' +
+      '<dt>updated by</dt><dd><input id="pol-by" size="24" placeholder="principal" value="' + esc(p.updatedBy || '') + '"></dd>' +
+      '</div><div class="row" style="margin-top:12px"><button id="pol-save">Save policy</button>' +
+      '<button id="pol-clear" class="secondary">Clear policy</button>' +
+      '<span class="muted" id="pol-status"></span></div></div>';
+    $('#pol-save').onclick = async () => {
+      const body = {};
+      const providers = csv($('#pol-providers').value);
+      const network = csv($('#pol-network').value);
+      const caps = csv($('#pol-caps').value);
+      if (providers.length) body.allowedProviders = providers;
+      if (network.length) body.allowedNetworkPolicies = network;
+      if (caps.length) body.requiredWorkerCapabilities = caps;
+      const approvalValue = $('#pol-approval').value;
+      if (approvalValue === 'true') body.requirePublicationApproval = true;
+      if (approvalValue === 'false') body.requirePublicationApproval = false;
+      const cost = numOrUndef($('#pol-cost').value);
+      const deadline = numOrUndef($('#pol-deadline').value);
+      const concurrent = numOrUndef($('#pol-concurrent').value);
+      if (cost !== undefined) body.maxTaskCostMicros = cost;
+      if (deadline !== undefined) body.maxTaskDeadlineSeconds = deadline;
+      if (concurrent !== undefined) body.maxConcurrentTasks = concurrent;
+      const quota = {};
+      const qwindow = $('#pol-qwindow').value;
+      if (qwindow) quota.window = qwindow;
+      const qtasks = numOrUndef($('#pol-qtasks').value);
+      const qcompute = numOrUndef($('#pol-qcompute').value);
+      const qtokens = numOrUndef($('#pol-qtokens').value);
+      const qspend = numOrUndef($('#pol-qspend').value);
+      if (qtasks !== undefined) quota.maxTasks = qtasks;
+      if (qcompute !== undefined) quota.maxComputeMinutes = qcompute;
+      if (qtokens !== undefined) quota.maxTokens = qtokens;
+      if (qspend !== undefined) quota.maxModelSpendMicros = qspend;
+      if (Object.keys(quota).length) body.quota = quota;
+      const by = $('#pol-by').value.trim();
+      if (by) body.updatedBy = by;
+      try {
+        await api('/v1/policies?projectId=' + encodeURIComponent(projectId), {
+          method: 'PUT',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+        await showPolicy();
+        $('#pol-status').textContent = 'saved';
+      } catch (e) {
+        $('#pol-status').innerHTML = '<span class="err">' + esc(e.message) + '</span>';
+      }
+    };
+    $('#pol-clear').onclick = async () => {
+      try {
+        await api('/v1/policies?projectId=' + encodeURIComponent(projectId), { method: 'DELETE' });
+        await showPolicy();
+      } catch (e) {
+        $('#pol-status').innerHTML = '<span class="err">' + esc(e.message) + '</span>';
+      }
+    };
+  } catch (e) {
+    d.innerHTML = '<div class="card"><span class="err">' + esc(e.message) + '</span></div>';
+  }
+}
+
+async function showUsage() {
+  const d = $('#detail');
+  if (!projectId) { d.innerHTML = '<p class="muted">Enter a project id first.</p>'; return; }
+  try {
+    const data = await api('/v1/usage?projectId=' + encodeURIComponent(projectId));
+    const u = data.usage;
+    const models = Object.entries(u.models.byModel || {}).map(([name, m]) =>
+      '<tr><td>' + esc(name) + '</td><td>' + m.agentRuns + '</td><td>' + m.modelCalls + '</td><td>' + m.toolCalls +
+      '</td><td>' + m.inputTokens + '</td><td>' + m.outputTokens + '</td><td>' + usd(m.costMicros) + '</td></tr>').join('');
+    const tasks = (u.perTask || []).map(t =>
+      '<tr><td>' + esc(short(t.taskId)) + '</td><td>' + badge(t.status) + '</td><td>' + (t.durationMs === undefined ? '—' : Math.round(t.durationMs / 1000) + 's') +
+      '</td><td>' + t.agentRuns + '</td><td>' + (t.inputTokens + t.outputTokens) + '</td><td>' + usd(t.costMicros) +
+      '</td><td>' + t.artifacts + '</td></tr>').join('');
+    const quota = u.quota ? '<div class="card"><h2>Quota (' + esc(u.quota.window) + ')</h2>' +
+      '<div class="kv"><dt>tasks</dt><dd>' + u.quota.used.tasks + ' / ' + (u.quota.limits.maxTasks ?? '∞') + '</dd>' +
+      '<dt>compute minutes</dt><dd>' + u.quota.used.computeMinutes + ' / ' + (u.quota.limits.maxComputeMinutes ?? '∞') + '</dd>' +
+      '<dt>tokens</dt><dd>' + u.quota.used.totalTokens + ' / ' + (u.quota.limits.maxTokens ?? '∞') + '</dd>' +
+      '<dt>model spend</dt><dd>' + usd(u.quota.used.modelSpendMicros) + ' / ' + (u.quota.limits.maxModelSpendMicros === undefined ? '∞' : usd(u.quota.limits.maxModelSpendMicros)) + '</dd>' +
+      '<dt>status</dt><dd>' + (u.quota.exceeded.length ? '<span class="err">exhausted: ' + esc(u.quota.exceeded.join(', ')) + '</span>' : 'ok') + '</dd></div></div>' : '';
+    d.innerHTML = '<div class="card"><h2>Usage report</h2>' +
+      '<div class="kv">' +
+      '<dt>window</dt><dd>' + esc(u.window.since || 'all time') + ' → ' + esc(u.window.until) + '</dd>' +
+      '<dt>tasks</dt><dd>' + u.tasks.total + ' total · ' + u.tasks.active + ' active · ' + u.tasks.terminal + ' terminal</dd>' +
+      '<dt>compute</dt><dd>' + u.compute.totalMinutes + ' min (terminal ' + u.compute.terminalMs + 'ms, active ' + u.compute.activeMs + 'ms)</dd>' +
+      '<dt>agent runs</dt><dd>' + u.models.agentRuns + ' (' + u.models.runsWithUsage + ' with usage evidence)</dd>' +
+      '<dt>model / tool calls</dt><dd>' + u.models.modelCalls + ' / ' + u.models.toolCalls + '</dd>' +
+      '<dt>tokens</dt><dd>' + u.models.inputTokens + ' in · ' + u.models.outputTokens + ' out</dd>' +
+      '<dt>model spend</dt><dd>' + usd(u.models.costMicros) + '</dd>' +
+      '<dt>verification</dt><dd>' + u.verification.runs + ' runs · ' + u.verification.passes + ' passes · ' + u.verification.checks.total + ' checks</dd>' +
+      '<dt>publication</dt><dd>' + u.publication.draftPrsCreated + ' draft PRs · ' + u.publication.rejected + ' rejected</dd>' +
+      '<dt>artifacts</dt><dd>' + u.artifacts.count + ' · ' + u.artifacts.inlineBytes + ' bytes inline</dd>' +
+      '</div><p class="muted">' + esc(u.methodology) + '</p></div>' +
+      quota +
+      '<div class="card"><h2>By model</h2><table><tr><th>model</th><th>runs</th><th>model calls</th><th>tool calls</th><th>in</th><th>out</th><th>cost</th></tr>' + (models || '<tr><td colspan="7" class="muted">No agent runs yet.</td></tr>') + '</table></div>' +
+      '<div class="card"><h2>Per task</h2><table><tr><th>task</th><th>status</th><th>time</th><th>runs</th><th>tokens</th><th>cost</th><th>artifacts</th></tr>' + (tasks || '<tr><td colspan="7" class="muted">No tasks in window.</td></tr>') + '</table></div>';
+  } catch (e) {
+    d.innerHTML = '<div class="card"><span class="err">' + esc(e.message) + '</span></div>';
+  }
+}
+
 async function refresh() {
   $('#status').textContent = '';
   try {
@@ -510,6 +648,8 @@ $('#load').onclick = () => {
 $('#project').value = projectId;
 $('#metrics-link').onclick = showMetrics;
 $('#architecture-link').onclick = showArchitecture;
+$('#policy-link').onclick = showPolicy;
+$('#usage-link').onclick = showUsage;
 $('#new-task-link').onclick = showNewTaskForm;
 refresh();
 setInterval(refresh, 5000);

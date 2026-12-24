@@ -7,6 +7,7 @@ import { Pool } from 'pg';
 import type { SubmitTaskRequest } from '@ai-toolkit/platform-contracts';
 import {
   createModelsFromEnv,
+  createVerificationFromEnv,
   createWorkerFromEnv,
   createWorkspaceBackendFromEnv,
   repositoryPathForFromEnv,
@@ -178,6 +179,8 @@ describe('createWorkerFromEnv', () => {
     const { repo, sha } = makeRepo();
     const composition = await createWorkerFromEnv({
       AITK_REPOSITORY_ROOT: repo,
+      AITK_WORKER_ACCEPT_GENERAL: '1',
+      AITK_WORKER_GPU: '0',
     });
     try {
       expect(composition.durable).toBe(false);
@@ -223,6 +226,7 @@ describe('createWorkerFromEnv', () => {
   it('exposes the configured workspace isolation backend', async () => {
     const composition = await createWorkerFromEnv({
       AITK_WORKSPACE_BACKEND: 'container',
+      AITK_WORKER_GPU: '0',
     });
     try {
       expect(composition.isolation).toBe('container');
@@ -236,18 +240,41 @@ describe('createWorkerFromEnv', () => {
       AITK_WORKER_ID: 'worker_under_test',
       AITK_WORKER_CAPABILITIES: 'linux, gpu, linux',
       AITK_WORKER_VERSION: '1.4.0',
+      AITK_WORKER_GPU: '0',
     });
     try {
       expect(composition.workerId).toBe('worker_under_test');
-      expect(composition.capabilities).toEqual(['gpu', 'linux']);
+      // Explicit caps merge with auto-detected platform/arch/isolation caps.
+      expect(composition.capabilities).toEqual(
+        expect.arrayContaining([
+          'os:linux',
+          'gpu',
+          'sandbox:git-worktree',
+          `arch:${process.arch}`,
+        ]),
+      );
+      expect(composition.pool).toContain('linux-gpu');
+      expect(composition.reservedFor).toContain('gpu');
       const workers = await composition.controlPlane.listWorkers();
       expect(workers).toHaveLength(1);
       expect(workers[0]).toMatchObject({
         workerId: 'worker_under_test',
-        capabilities: ['gpu', 'linux'],
+        capabilities: composition.capabilities,
         version: '1.4.0',
         state: 'active',
         health: 'online',
+        metadata: expect.objectContaining({
+          os: 'linux',
+          pool: expect.stringContaining('linux-gpu'),
+        }),
+      });
+      const pools = await composition.controlPlane.listWorkerPools();
+      expect(pools).toHaveLength(1);
+      expect(pools[0]).toMatchObject({
+        pool: composition.pool,
+        gpu: true,
+        specialized: true,
+        workers: { total: 1, online: 1, stale: 0, draining: 0 },
       });
     } finally {
       await composition.close();
@@ -259,7 +286,7 @@ describe('createWorkerFromEnv', () => {
   });
 
   it('generates a worker identity when AITK_WORKER_ID is unset', async () => {
-    const composition = await createWorkerFromEnv({});
+    const composition = await createWorkerFromEnv({ AITK_WORKER_GPU: '0' });
     try {
       expect(composition.workerId).toMatch(/^worker_/);
       const workers = await composition.controlPlane.listWorkers();
@@ -276,6 +303,23 @@ describe('createWorkerFromEnv', () => {
     await expect(
       createWorkerFromEnv({ AITK_WORKER_HEARTBEAT_MS: 'soon' }),
     ).rejects.toThrow(/AITK_WORKER_HEARTBEAT_MS/);
+  });
+
+  it('validates the toolchain fingerprint env and accepts valid JSON', async () => {
+    await expect(
+      createVerificationFromEnv({
+        AITK_TOOLCHAIN_FINGERPRINT: 'not-json',
+      }),
+    ).rejects.toThrow();
+    await expect(
+      createVerificationFromEnv({
+        AITK_TOOLCHAIN_FINGERPRINT: '{"os":123}',
+      }),
+    ).rejects.toThrow(/JSON object of string values/);
+    const verification = await createVerificationFromEnv({
+      AITK_TOOLCHAIN_FINGERPRINT: '{"toolchain":"node-22","gpu":"cuda-12"}',
+    });
+    expect(verification.publicKeyPem()).toContain('BEGIN PUBLIC KEY');
   });
 
   it.skipIf(!process.env.DATABASE_URL)(
@@ -321,6 +365,8 @@ describe('createWorkerFromEnv', () => {
         DATABASE_URL: process.env.DATABASE_URL,
         AITK_REPOSITORY_ROOT: repo,
         AITK_WORKER_ID: 'test-worker',
+        AITK_WORKER_ACCEPT_GENERAL: '1',
+        AITK_WORKER_GPU: '0',
       });
       try {
         expect(composition.durable).toBe(true);

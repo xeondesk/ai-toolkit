@@ -1,4 +1,8 @@
-import type { TaskStatus } from '@ai-toolkit/platform-contracts';
+import {
+  canonicalizeCapabilities,
+  requiredCapabilitiesSatisfied,
+  type TaskStatus,
+} from '@ai-toolkit/platform-contracts';
 import type { TaskStore } from '@ai-toolkit/control-plane';
 
 export interface TaskPollerOptions {
@@ -19,11 +23,19 @@ export interface TaskPollerOptions {
   concurrency?: number;
   /**
    * Worker capability scheduling (roadmap Phase 5): when set, the poller
-   * only claims tasks whose `requiredCapabilities` are a subset of this
-   * set (e.g. `['linux','gpu']`). Tasks with no requirements always match.
-   * Undefined = accept everything (single-pool dev default).
+   * only claims tasks whose `requiredCapabilities` are satisfied by this
+   * set (aliases like `linux` ↔ `os:linux` are canonicalized). Tasks with
+   * no requirements always match. Undefined = accept everything (single-pool
+   * dev default).
    */
   capabilities?: string[];
+  /**
+   * Pool reservation (macOS / Windows / GPU): when non-empty, this worker
+   * only claims tasks that explicitly require at least one of these
+   * capabilities. Keeps specialized pools for work that actually needs them
+   * (`AITK_WORKER_ACCEPT_GENERAL=1` opts out).
+   */
+  reservedFor?: string[];
   /** Called when a task execution throws; the loop continues regardless. */
   onError?: (taskId: string, error: unknown) => void;
 }
@@ -63,7 +75,10 @@ export function createTaskPoller(options: TaskPollerOptions): TaskPoller {
   const intervalMs = options.intervalMs ?? 2000;
   const concurrency = Math.max(1, options.concurrency ?? 1);
   const capabilities = options.capabilities
-    ? new Set(options.capabilities)
+    ? canonicalizeCapabilities(options.capabilities)
+    : undefined;
+  const reservedFor = options.reservedFor?.length
+    ? canonicalizeCapabilities(options.reservedFor)
     : undefined;
   const inFlightTasks = new Map<
     string,
@@ -81,11 +96,20 @@ export function createTaskPoller(options: TaskPollerOptions): TaskPoller {
     for (const status of statuses) {
       const tasks = await options.store.listByStatus(status);
       for (const t of tasks) {
+        const required = t.task.requiredCapabilities ?? [];
+        // Pool reservation: specialized capacity (GPU / macOS / Windows) is
+        // kept for tasks that explicitly ask for it.
+        if (
+          reservedFor &&
+          !required.some(r => requiredCapabilitiesSatisfied(reservedFor, [r]))
+        ) {
+          continue;
+        }
         // Capability scheduling: skip tasks requiring capabilities this
         // worker did not declare — another pool may serve them.
         if (
           capabilities &&
-          (t.task.requiredCapabilities ?? []).some(c => !capabilities.has(c))
+          !requiredCapabilitiesSatisfied(capabilities, required)
         ) {
           continue;
         }

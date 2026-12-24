@@ -13,10 +13,13 @@ import {
   ArchitectureGraphValidationError,
   IndependentReviewError,
   PlanCreationConflictError,
+  ProjectPolicyValidationError,
+  ProjectPolicyViolationError,
   PublicationStateError,
   PublicationUnavailableError,
   TaskNotFoundError,
   VerifiedCandidateNotFoundError,
+  workerPoolOf,
 } from '@ai-toolkit/control-plane';
 import {
   ConcurrencyConflictError,
@@ -315,10 +318,104 @@ export function createApiServer(options: ApiServerOptions): Server {
       }
 
       // GET /v1/workers — admin worker inventory (blueprint `09` §1): worker
-      // identities, advertised capabilities and derived health.
+      // identities, advertised capabilities, derived health and pool id.
       if (req.method === 'GET' && path === '/v1/workers') {
         const workers = await controlPlane.listWorkers();
-        return send(res, 200, { workers });
+        const pools = await controlPlane.listWorkerPools();
+        return send(res, 200, {
+          workers: workers.map(worker => ({
+            ...worker,
+            pool: workerPoolOf(worker).pool,
+          })),
+          pools,
+        });
+      }
+
+      // GET /v1/worker-pools — Phase 5 pool inventory (platform/GPU groups).
+      if (req.method === 'GET' && path === '/v1/worker-pools') {
+        const pools = await controlPlane.listWorkerPools();
+        return send(res, 200, { pools });
+      }
+
+      // --- Phase 6: project policies and usage reporting ----------------
+
+      // GET/PUT/DELETE /v1/policies?projectId=...
+      if (path === '/v1/policies') {
+        const projectId = url.searchParams.get('projectId');
+        if (!projectId) {
+          return sendError(
+            res,
+            400,
+            'bad_request',
+            'projectId query parameter is required',
+          );
+        }
+        if (req.method === 'GET') {
+          const policy = await controlPlane.getProjectPolicy(projectId);
+          return send(res, 200, { policy: policy ?? null });
+        }
+        if (req.method === 'PUT') {
+          const body = (await readBody(req, maxBody)) as
+            | Record<string, unknown>
+            | undefined;
+          if (
+            body &&
+            typeof body === 'object' &&
+            typeof body.projectId === 'string' &&
+            body.projectId !== projectId
+          ) {
+            return sendError(
+              res,
+              400,
+              'bad_request',
+              'body projectId does not match query parameter',
+            );
+          }
+          const policy = await controlPlane.putProjectPolicy(projectId, body);
+          return send(res, 200, { policy });
+        }
+        if (req.method === 'DELETE') {
+          const deleted = await controlPlane.deleteProjectPolicy(projectId);
+          return send(res, 200, { deleted });
+        }
+        return sendError(res, 404, 'not_found', 'unknown route');
+      }
+
+      // GET /v1/usage?projectId=&since=&until= — Phase 6 usage report
+      // (compute, model tokens/cost, verification, artifacts + quotas).
+      if (req.method === 'GET' && path === '/v1/usage') {
+        const projectId = url.searchParams.get('projectId');
+        if (!projectId) {
+          return sendError(
+            res,
+            400,
+            'bad_request',
+            'projectId query parameter is required',
+          );
+        }
+        const since = url.searchParams.get('since') ?? undefined;
+        const until = url.searchParams.get('until') ?? undefined;
+        if (since && Number.isNaN(Date.parse(since))) {
+          return sendError(
+            res,
+            400,
+            'bad_request',
+            'since must be an ISO timestamp',
+          );
+        }
+        if (until && Number.isNaN(Date.parse(until))) {
+          return sendError(
+            res,
+            400,
+            'bad_request',
+            'until must be an ISO timestamp',
+          );
+        }
+        const usage = await controlPlane.getProjectUsage(projectId, {
+          since,
+          until,
+        });
+        return send(res, 200, { usage });
       }
 
       // GET /v1/metrics?projectId=... — Phase 7 productivity metrics over
@@ -756,6 +853,14 @@ export function createApiServer(options: ApiServerOptions): Server {
       }
       if (error instanceof ArchitectureGraphValidationError) {
         return sendError(res, 400, 'validation_error', error.message);
+      }
+      if (error instanceof ProjectPolicyValidationError) {
+        return sendError(res, 400, 'validation_error', error.message);
+      }
+      if (error instanceof ProjectPolicyViolationError) {
+        return error.code === 'quota_exceeded'
+          ? sendError(res, 429, 'quota_exceeded', error.message)
+          : sendError(res, 403, 'project_policy_violation', error.message);
       }
       if (
         error instanceof InvalidTransitionError ||

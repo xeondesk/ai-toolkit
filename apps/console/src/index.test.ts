@@ -36,6 +36,17 @@ describe('console server', () => {
     expect(body).toContain('/v1/approval-requests/');
   });
 
+  it('serves the project policy and usage report panels', async () => {
+    const url = await listen(createConsoleServer());
+    const body = await (await fetch(`${url}/`)).text();
+    expect(body).toContain('Project policies');
+    expect(body).toContain('Usage report');
+    expect(body).toContain('/v1/policies?projectId=');
+    expect(body).toContain('/v1/usage?projectId=');
+    expect(body).toContain('pol-save');
+    expect(body).toContain('showUsage');
+  });
+
   it('proxies /v1/* to the configured API', async () => {
     const api = createServer((req, res) => {
       res.writeHead(200, { 'content-type': 'application/json' });

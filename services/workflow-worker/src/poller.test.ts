@@ -141,6 +141,103 @@ describe('createTaskPoller', () => {
     await poller.stop();
   });
 
+  it('matches required capabilities across platform/arch aliases', async () => {
+    const started: string[] = [];
+    const gate = deferred();
+    const poller = createTaskPoller({
+      store: storeWith({
+        submitted: [
+          { taskId: 'legacy-linux', requiredCapabilities: ['linux', 'x64'] },
+          { taskId: 'canonical-linux', requiredCapabilities: ['os:linux'] },
+          { taskId: 'macos-task', requiredCapabilities: ['macos'] },
+          { taskId: 'gpu-task', requiredCapabilities: ['gpu'] },
+        ],
+      }),
+      runTask: async taskId => {
+        started.push(taskId);
+        await gate.promise;
+      },
+      capabilities: ['os:linux', 'arch:x64'],
+      concurrency: 4,
+    });
+
+    expect(await poller.pollOnce()).toBe(2);
+    expect(started.sort()).toEqual(['canonical-linux', 'legacy-linux']);
+    gate.resolve();
+    await poller.stop();
+  });
+
+  it('reserves specialized pools for tasks that explicitly require them', async () => {
+    const started: string[] = [];
+    const gate = deferred();
+    const gpuPoller = createTaskPoller({
+      store: storeWith({
+        submitted: [
+          'general-task',
+          { taskId: 'linux-task', requiredCapabilities: ['linux'] },
+          { taskId: 'gpu-task', requiredCapabilities: ['gpu'] },
+        ],
+      }),
+      runTask: async taskId => {
+        started.push(taskId);
+        await gate.promise;
+      },
+      capabilities: ['os:linux', 'arch:x64', 'gpu'],
+      reservedFor: ['gpu'],
+      concurrency: 3,
+    });
+    expect(await gpuPoller.pollOnce()).toBe(1);
+    expect(started).toEqual(['gpu-task']);
+    gate.resolve();
+    await gpuPoller.stop();
+
+    // macOS pool only takes tasks that require macOS (alias `macos`).
+    const macStarted: string[] = [];
+    const macGate = deferred();
+    const macPoller = createTaskPoller({
+      store: storeWith({
+        submitted: [
+          'general-task',
+          { taskId: 'mac-task', requiredCapabilities: ['macos'] },
+          { taskId: 'xcode-task', requiredCapabilities: ['os:macos'] },
+        ],
+      }),
+      runTask: async taskId => {
+        macStarted.push(taskId);
+        await macGate.promise;
+      },
+      capabilities: ['os:macos', 'arch:arm64'],
+      reservedFor: ['os:macos'],
+      concurrency: 3,
+    });
+    expect(await macPoller.pollOnce()).toBe(2);
+    expect(macStarted.sort()).toEqual(['mac-task', 'xcode-task']);
+    macGate.resolve();
+    await macPoller.stop();
+
+    // Opting out (`reservedFor` unset) lets a specialized worker take general work.
+    const openStarted: string[] = [];
+    const openGate = deferred();
+    const openPoller = createTaskPoller({
+      store: storeWith({
+        submitted: [
+          'general-task',
+          { taskId: 'gpu-task', requiredCapabilities: ['gpu'] },
+        ],
+      }),
+      runTask: async taskId => {
+        openStarted.push(taskId);
+        await openGate.promise;
+      },
+      capabilities: ['os:linux', 'gpu'],
+      concurrency: 2,
+    });
+    expect(await openPoller.pollOnce()).toBe(2);
+    expect(openStarted.sort()).toEqual(['general-task', 'gpu-task']);
+    openGate.resolve();
+    await openPoller.stop();
+  });
+
   it('stop() aborts in-flight tasks and waits for them', async () => {
     let aborted = false;
     const poller = createTaskPoller({

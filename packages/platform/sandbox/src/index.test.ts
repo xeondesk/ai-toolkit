@@ -1,9 +1,15 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
+import {
+  existsSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+  mkdirSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { createGitWorktreeBackend } from './index';
+import { createGitWorktreeBackend, resolveShellCommand } from './index';
 
 const dirs: string[] = [];
 function tmpdir_(): string {
@@ -63,7 +69,24 @@ describe('git worktree backend', () => {
       await ws.destroy();
     }
     // Workspace dir removed.
-    expect(() => execFileSync('test', ['-d', join(wsDir, 'task_1')])).toThrow();
+    expect(existsSync(join(wsDir, 'task_1'))).toBe(false);
+  });
+
+  it('lists workspace paths as POSIX-relative paths', async () => {
+    const { repo, sha } = makeRepo();
+    const backend = createGitWorktreeBackend({ workspacesDir: tmpdir_() });
+    const ws = await backend.create({
+      workspaceId: 'task_posix',
+      repositoryPath: repo,
+      baseSha: sha,
+    });
+    try {
+      const entries = await ws.listDir('src');
+      expect(entries.map(e => e.path)).toEqual(['src/app.ts']);
+      expect(entries.every(e => !e.path.includes('\\'))).toBe(true);
+    } finally {
+      await ws.destroy();
+    }
   });
 
   it('rejects path escapes', async () => {
@@ -80,5 +103,31 @@ describe('git worktree backend', () => {
     } finally {
       await ws.destroy();
     }
+  });
+});
+
+describe('resolveShellCommand', () => {
+  it('uses POSIX sh on Linux and macOS', () => {
+    expect(resolveShellCommand('npm test', 'linux')).toEqual({
+      file: 'sh',
+      args: ['-c', 'npm test'],
+    });
+    expect(resolveShellCommand('npm test', 'darwin')).toEqual({
+      file: 'sh',
+      args: ['-c', 'npm test'],
+    });
+  });
+
+  it('uses the Windows command interpreter on win32', () => {
+    expect(
+      resolveShellCommand('npm test', 'win32', { ComSpec: 'C:\\cmd.exe' }),
+    ).toEqual({
+      file: 'C:\\cmd.exe',
+      args: ['/d', '/s', '/c', 'npm test'],
+    });
+    expect(resolveShellCommand('npm test', 'win32', {})).toEqual({
+      file: 'cmd.exe',
+      args: ['/d', '/s', '/c', 'npm test'],
+    });
   });
 });

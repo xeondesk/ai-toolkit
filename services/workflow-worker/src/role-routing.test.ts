@@ -196,4 +196,155 @@ describe('worker role-aware routing and step budgets', () => {
       'fake:strong',
     );
   });
+
+  it('enforces the project policy provider allowlist as a hard routing constraint', async () => {
+    const { repo, sha } = makeRepo();
+    const workspacesDir = mkdtempSync(join(tmpdir(), 'aitk-route-policy-ws-'));
+    dirs.push(workspacesDir);
+    const controlPlane = createControlPlane({
+      store: createInMemoryTaskStore(),
+    });
+    await controlPlane.putProjectPolicy('proj_route_policy', {
+      allowedProviders: ['local'],
+    });
+
+    const openaiModel: ModelDescriptor = {
+      ...cheap,
+      modelRef: 'openai:gpt',
+      provider: 'openai',
+      qualityTier: 3,
+    };
+    const localModel: ModelDescriptor = {
+      ...cheap,
+      modelRef: 'local:qwen',
+      provider: 'local',
+      qualityTier: 1,
+    };
+    const captured: RoutedAssignment<unknown>[] = [];
+    const agentRuntime: AgentRuntime = {
+      run: (async (assignment: AgentAssignment<unknown>) => {
+        captured.push(assignment as RoutedAssignment<unknown>);
+        return {
+          status: 'completed',
+          output: 'done',
+          artifactIds: [],
+          evidenceIds: [],
+          usage: {
+            modelCalls: 1,
+            toolCalls: 0,
+            inputTokens: 10,
+            outputTokens: 5,
+            costMicros: 100,
+          },
+        };
+      }) as AgentRuntime['run'],
+    };
+    const baseRequest: SubmitTaskRequest = {
+      schemaVersion: '1.0',
+      projectId: 'proj_route_policy',
+      repository: {
+        repositoryId: 'repo_1',
+        provider: 'github',
+        owner: 'o',
+        name: 'r',
+        baseSha: sha,
+      },
+      objective: 'respect provider allowlist',
+      acceptanceCriteria: [
+        { id: 'ac1', description: 'works', verification: 'unit_test' },
+      ],
+    };
+
+    // Without policy, higher-tier openai would win; policy forces local.
+    const singleStep = (taskId: string, modelRef?: string): PlanGraph => ({
+      schemaVersion: '1.0',
+      planId: 'plan_policy',
+      taskId,
+      baseSha: sha,
+      createdAt: new Date().toISOString(),
+      steps: [
+        {
+          stepId: 's_impl',
+          kind: 'implement',
+          role: 'implementer',
+          title: 'implement',
+          instructions: 'do the thing',
+          allowedCapabilities: [],
+          dependsOn: [],
+          ...(modelRef ? { modelRef } : {}),
+        },
+      ],
+    });
+    const workerWithPlan = createWorkflowWorker({
+      controlPlane,
+      engine: createInMemoryWorkflowEngine(),
+      models: {
+        'openai:gpt': createFakeModelPort({ modelRef: 'openai:gpt' }),
+        'local:qwen': createFakeModelPort({ modelRef: 'local:qwen' }),
+      },
+      router: createModelRouter([openaiModel, localModel]),
+      tools: createToolRegistry(),
+      agentRuntime,
+      planner: { plan: task => singleStep(task.taskId) },
+      workspaceBackend: createGitWorktreeBackend({ workspacesDir }),
+      repositoryPathFor: () => repo,
+      verification: createVerificationService(),
+    });
+    const routed = await controlPlane.submitTask(baseRequest);
+    const routedResult = await workerWithPlan.runTask(
+      routed.task.taskId,
+      new AbortController().signal,
+    );
+    expect(routedResult.status).toBe('verified');
+    expect(captured[0]?.modelRef).toBe('local:qwen');
+
+    // Usage returned by the runtime is recorded in agent-runs evidence.
+    const runsArtifact = (
+      await controlPlane.listArtifacts(routed.task.taskId)
+    ).find(a => a.kind === 'agent-runs');
+    const runs = JSON.parse(runsArtifact!.content!) as {
+      runs: Array<{ usage?: { inputTokens: number; outputTokens: number } }>;
+    };
+    expect(runs.runs[0]?.usage).toMatchObject({
+      modelCalls: 1,
+      inputTokens: 10,
+      outputTokens: 5,
+      costMicros: 100,
+    });
+
+    // Explicitly pinned model outside the allowlist fails closed.
+    const pinnedWorker = createWorkflowWorker({
+      controlPlane,
+      engine: createInMemoryWorkflowEngine(),
+      models: {
+        'openai:gpt': createFakeModelPort({ modelRef: 'openai:gpt' }),
+        'local:qwen': createFakeModelPort({ modelRef: 'local:qwen' }),
+      },
+      router: createModelRouter([openaiModel, localModel]),
+      tools: createToolRegistry(),
+      agentRuntime,
+      planner: { plan: task => singleStep(task.taskId, 'openai:gpt') },
+      workspaceBackend: createGitWorktreeBackend({ workspacesDir }),
+      repositoryPathFor: () => repo,
+      verification: createVerificationService(),
+    });
+    const before = captured.length;
+    const pinned = await controlPlane.submitTask(baseRequest);
+    const pinnedResult = await pinnedWorker.runTask(
+      pinned.task.taskId,
+      new AbortController().signal,
+    );
+    expect(pinnedResult.status).toBe('failed');
+    expect(captured.length).toBe(before);
+    const failed = await controlPlane.getTask(pinned.task.taskId);
+    expect(
+      failed?.events.some(
+        e =>
+          e.eventType === 'task.failed' &&
+          String(
+            (e.payload as { reason?: unknown } | undefined)?.reason ?? '',
+          ).includes('not allowed by project policy'),
+      ),
+    ).toBe(true);
+  });
 });

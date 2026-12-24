@@ -98,7 +98,7 @@ continuous intelligence until their prerequisites are in place.
 - Apply migrations in order: `psql "$DATABASE_URL" -f infra/database/migrations/0001_init.sql`
   then `0002_task_store.sql`, `0003_worker_leases.sql`, `0004_publication_reservations.sql`,
   `0005_workflow_engine.sql`, `0006_approval_requests.sql`, `0007_intelligence.sql`,
-  `0008_workers.sql`, `0009_architecture_graphs.sql`
+  `0008_workers.sql`, `0009_architecture_graphs.sql`, `0010_project_policies.sql`
   (or `docker exec -i aitk-postgres psql -U aitk -d aitk < <file>`).
 - `apps/api` uses the durable `createPostgresTaskStore` when `DATABASE_URL` is set,
   otherwise the in-memory dev store.
@@ -224,6 +224,50 @@ continuous intelligence until their prerequisites are in place.
   `AITK_WORKER_HEARTBEAT_MS`; TTL = max(30s, 3× interval)), heartbeats while
   polling, and drains on shutdown. API `GET /v1/workers` returns the
   inventory; CLI `aitk worker status [--json]`.
+- Cross-platform + GPU worker pools (Phase 5): `apps/worker/src/worker-profile.ts`
+  derives a capability profile from the host (or injected platform info):
+  canonical `os:linux|os:macos|os:windows`, `arch:*`, `sandbox:container|git-worktree`,
+  optional `gpu`/`gpu:<type>`, plus `AITK_WORKER_CAPABILITIES`. Registration
+  metadata carries `pool` (`linux-cpu`, `linux-gpu`, `macos-cpu`, `windows-cpu`),
+  `os`, `arch`, `gpu`, `gpuCount`, `gpuType`, `cpuCount`, `memoryMb`. GPU
+  detection: explicit `AITK_WORKER_GPU=0|1`, `AITK_WORKER_GPU_COUNT`,
+  `AITK_WORKER_GPU_TYPE`, else a best-effort `nvidia-smi` probe. The poller
+  matches tasks by canonical capability aliases (`linux` ↔ `os:linux`,
+  `macos`/`darwin` ↔ `os:macos`, `win32` ↔ `os:windows`, `x64`/`amd64` ↔
+  `arch:x64`) and reserves specialized pools — GPU, macOS and Windows workers
+  only claim tasks that explicitly require one of those capabilities unless
+  `AITK_WORKER_ACCEPT_GENERAL=1`. Control plane owns `worker-pools.ts`
+  (`workerPoolOf`, `summarizeWorkerPools`, `matchWorkers`,
+  `listWorkerPools`/`matchWorkers`); API `GET /v1/workers` adds per-worker
+  `pool` + `pools`, `GET /v1/worker-pools` returns the pool inventory; CLI
+  `aitk worker pools [--json]`. Cross-platform runtime: git-worktree commands
+  use `cmd.exe /d /s /c` on win32 (`resolveShellCommand`), workspace listings
+  are POSIX-relative, path containment is case-insensitive on Windows, the
+  worker drains on SIGBREAK, and verification cache keys include
+  `os`/`arch`/Node version/isolation + `AITK_TOOLCHAIN_FINGERPRINT` JSON so
+  Linux/macOS/Windows/GPU pools never share check results.
+- Project policies + usage reporting (Phase 6): `services/control-plane/src/project-policies.ts`
+  defines the tenant-scoped `ProjectPolicy` (allowedProviders privacy
+  allowlist, allowedNetworkPolicies, requiredWorkerCapabilities,
+  requirePublicationApproval, maxTaskCostMicros/maxTaskDeadlineSeconds caps,
+  maxConcurrentTasks, rolling day/month/total usage `quota`, updatedBy) with
+  strict validation (unknown fields rejected) and in-memory +
+  Postgres stores (migration `0010_project_policies.sql`, table
+  `project_policies`, `createPostgresProjectPolicyStore`). Control plane
+  enforces it fail-closed: `submitTask` rejects disallowed network policies,
+  caps/merges budgets, merges required capabilities, forces approval, enforces
+  concurrency and quota (`ProjectPolicyViolationError`, code
+  `quota_exceeded`); `publish` forces approval when required; the worker
+  intersects router requests with `allowedProviders` and rejects pinned models
+  outside it. `services/control-plane/src/usage.ts` computes `ProjectUsageReport`
+  from events/artifacts (compute wall-clock, agent runs + model/tool calls,
+  tokens/cost from `agent-runs` evidence — workers now persist per-run
+  `usage` in `AgentRunRecord` — verification checks, publications,
+  artifacts/events, per-task rows, quota evaluation). API: `GET/PUT/DELETE
+/v1/policies?projectId=`, `GET /v1/usage?projectId=&since=&until=`.
+  CLI: `aitk policy show|set|clear --project`, `aitk usage --project`.
+  Console panels: Project policies (edit/clear) and Usage report (totals,
+  quota, by-model, per-task).
 - Remote cache: `packages/platform/object-store/src/cache.ts` provides a
   content-addressed `RemoteCache` over `ObjectStore` — keys include tenant
   scope, toolchain fingerprint, and input hashes; sha256 integrity envelopes
@@ -233,7 +277,8 @@ continuous intelligence until their prerequisites are in place.
   `apps/worker` enables verification-check caching with
   `AITK_VERIFICATION_CACHE=1` + a configured object store: `CommandCheck`s
   marked `cacheable: true` memoize `{status, exitCode}` keyed on the exact
-  candidate tree sha + command + tool identity + policy version, scoped per
+  candidate tree sha + command + tool identity + policy version + toolchain
+  fingerprint (OS/arch/node/isolation per worker), scoped per
   `task.projectId`. Benchmark: `pnpm bench:verification-cache`
   (`scripts/bench-verification-cache.mjs`) runs the real
   service+RemoteCache path against a simulated-latency workspace and
@@ -289,7 +334,9 @@ scan;`ScanReport.drift` counts drift-derived recs.
   Approval detail comes from `GET /v1/approval-requests/:id` (request +
   candidate summary); audit feed from `GET /v1/audit?projectId=`. The UI
   also surfaces Phase 7 intelligence: a Recommendations panel (evidence,
-  dismiss/act decisions) and a Memories panel (revalidate/retract).
+  dismiss/act decisions) and a Memories panel (revalidate/retract), plus
+  Phase 6 Project policies (edit/clear guardrails and quotas) and Usage report
+  panels backed by `/v1/policies` and `/v1/usage`.
 - Architecture explorer (Phase 6, blueprint 04 §9): the scanner builds the
   architecture graph from its pinned `RepoIndex` (`buildArchitectureGraph`)
   and, when `AITK_SCAN_AUTHORIZED=1` + `DATABASE_URL` are set, persists it via
