@@ -1,4 +1,5 @@
 import { realpathSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { initConfig, loadConfig } from './config';
 
@@ -27,7 +28,24 @@ Usage:
   aitk approvals reject <request-id> --by <principal> [--reason <text>] [--json]
   aitk audit --project <id> [--limit <n>] [--json]
   aitk metrics --project <id> [--json]
+  aitk usage --project <id> [--since <iso>] [--until <iso>] [--json]
+  aitk policy show --project <id> [--json]
+  aitk policy set --project <id> --file <policy.json> [--json]
+  aitk policy set --project <id> [--allowed-providers a,b]
+       [--allowed-network-policies deny_by_default,allowlist]
+       [--required-capabilities os:linux,gpu]
+       [--require-approval [true|false]]
+       [--max-task-cost-micros <n>] [--max-task-deadline-seconds <n>]
+       [--max-concurrent-tasks <n>]
+       [--quota-window day|month|total] [--quota-max-tasks <n>]
+       [--quota-max-compute-minutes <n>] [--quota-max-tokens <n>]
+       [--quota-max-model-spend-micros <n>] [--by <principal>] [--json]
+  aitk policy clear --project <id> [--json]
   aitk worker status [--json]
+  aitk worker pools [--json]
+  aitk architecture list --project <id> [--json]
+  aitk architecture graph --project <id> --repository <id> [--json]
+  aitk architecture impact --project <id> --repository <id> --paths <a,b> [--json]
   aitk recommendations list [--project <id>] [--repo <id>] [--status <s>] [--kind <k>] [--json]
   aitk recommendations decide <id> --by <principal> (--acted|--dismissed) [--reason <text>] [--json]
   aitk memories list --project <id> [--status <s>] [--json]
@@ -183,6 +201,8 @@ export async function runCli(
       'approvals',
       'recommendations',
       'memories',
+      'architecture',
+      'policy',
       'artifact',
       'pr',
     ].includes(command ?? '')
@@ -482,13 +502,133 @@ export async function runCli(
     return 0;
   }
 
-  if (command === 'worker') {
-    if (sub !== 'status') {
-      throw new Error(`unknown worker subcommand: ${sub ?? '(none)'}`);
-    }
-    const { data } = await api('GET', '/v1/workers');
+  if (command === 'usage') {
+    const params = new URLSearchParams();
+    params.set('projectId', requireFlag(flags, 'project'));
+    if (flags.get('since')) params.set('since', flags.get('since')!);
+    if (flags.get('until')) params.set('until', flags.get('until')!);
+    const { data } = await api('GET', `/v1/usage?${params.toString()}`);
     out(json, data);
     return 0;
+  }
+
+  if (command === 'policy') {
+    const projectId = requireFlag(flags, 'project');
+    const policyPath = `/v1/policies?projectId=${encodeURIComponent(projectId)}`;
+    if (sub === 'show') {
+      const { data } = await api('GET', policyPath);
+      out(json, data);
+      return 0;
+    }
+    if (sub === 'clear') {
+      const { data } = await api('DELETE', policyPath);
+      out(json, data);
+      return 0;
+    }
+    if (sub === 'set') {
+      let body: Record<string, unknown> = {};
+      const file = flags.get('file');
+      if (file) {
+        const parsed = JSON.parse(await readFile(file, 'utf8')) as unknown;
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          throw new Error('policy file must contain a JSON object');
+        }
+        body = { ...(parsed as Record<string, unknown>) };
+      }
+      const csv = (value: string | undefined) =>
+        value
+          ?.split(',')
+          .map(item => item.trim())
+          .filter(Boolean);
+      if (flags.get('allowed-providers')) {
+        body.allowedProviders = csv(flags.get('allowed-providers'));
+      }
+      if (flags.get('allowed-network-policies')) {
+        body.allowedNetworkPolicies = csv(
+          flags.get('allowed-network-policies'),
+        );
+      }
+      if (flags.get('required-capabilities')) {
+        body.requiredWorkerCapabilities = csv(
+          flags.get('required-capabilities'),
+        );
+      }
+      if (flags.has('require-approval')) {
+        body.requirePublicationApproval =
+          flags.get('require-approval') !== 'false';
+      }
+      for (const [flag, field] of [
+        ['max-task-cost-micros', 'maxTaskCostMicros'],
+        ['max-task-deadline-seconds', 'maxTaskDeadlineSeconds'],
+        ['max-concurrent-tasks', 'maxConcurrentTasks'],
+      ] as const) {
+        if (flags.get(flag) !== undefined) {
+          body[field] = Number(flags.get(flag));
+        }
+      }
+      const quota: Record<string, unknown> = {};
+      if (flags.get('quota-window')) quota.window = flags.get('quota-window');
+      for (const [flag, field] of [
+        ['quota-max-tasks', 'maxTasks'],
+        ['quota-max-compute-minutes', 'maxComputeMinutes'],
+        ['quota-max-tokens', 'maxTokens'],
+        ['quota-max-model-spend-micros', 'maxModelSpendMicros'],
+      ] as const) {
+        if (flags.get(flag) !== undefined) {
+          quota[field] = Number(flags.get(flag));
+        }
+      }
+      if (Object.keys(quota).length > 0) body.quota = quota;
+      if (flags.get('by')) body.updatedBy = flags.get('by');
+      if (Object.keys(body).length === 0) {
+        throw new Error('policy set requires --file or policy flags');
+      }
+      const { data } = await api('PUT', policyPath, body);
+      out(json, data);
+      return 0;
+    }
+    throw new Error(`unknown policy subcommand: ${sub ?? '(none)'}`);
+  }
+
+  if (command === 'worker') {
+    if (sub === 'status') {
+      const { data } = await api('GET', '/v1/workers');
+      out(json, data);
+      return 0;
+    }
+    if (sub === 'pools') {
+      const { data } = await api('GET', '/v1/worker-pools');
+      out(json, data);
+      return 0;
+    }
+    throw new Error(`unknown worker subcommand: ${sub ?? '(none)'}`);
+  }
+
+  if (command === 'architecture') {
+    if (sub === 'list') {
+      const projectId = requireFlag(flags, 'project');
+      const { data } = await api(
+        'GET',
+        `/v1/architecture?projectId=${encodeURIComponent(projectId)}`,
+      );
+      out(json, data);
+      return 0;
+    }
+    if (sub === 'graph' || sub === 'impact') {
+      const params = new URLSearchParams();
+      params.set('projectId', requireFlag(flags, 'project'));
+      params.set('repositoryId', requireFlag(flags, 'repository'));
+      if (sub === 'impact') {
+        params.set('paths', requireFlag(flags, 'paths'));
+      }
+      const { data } = await api(
+        'GET',
+        `/v1/architecture/${sub}?${params.toString()}`,
+      );
+      out(json, data);
+      return 0;
+    }
+    throw new Error(`unknown architecture subcommand: ${sub ?? '(none)'}`);
   }
 
   if (command === 'recommendations') {

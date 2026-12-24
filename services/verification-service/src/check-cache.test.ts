@@ -154,6 +154,46 @@ describe('verification check cache', () => {
     expect(execCalls).toHaveLength(2);
   });
 
+  it('includes OS/arch and toolchain fingerprint in cache keys', async () => {
+    const cache = memoryCache();
+    const execCalls: string[] = [];
+    const base = {
+      policy: { policyVersion: 'p1', checks: [policy.checks[0]] },
+      cacheForTenant: () => cache,
+    };
+    const linux = createVerificationService({
+      ...base,
+      toolchainFingerprint: {
+        os: 'linux',
+        arch: 'x64',
+        isolation: 'container',
+      },
+    });
+    const windows = createVerificationService({
+      ...base,
+      toolchainFingerprint: {
+        os: 'win32',
+        arch: 'x64',
+        isolation: 'container',
+      },
+    });
+    const gpu = createVerificationService({
+      ...base,
+      toolchainFingerprint: { os: 'linux', arch: 'x64', gpu: 'cuda' },
+    });
+    const ws = workspace(execCalls);
+
+    await linux.verify({ task: task(), workspace: ws, candidate });
+    await windows.verify({ task: task(), workspace: ws, candidate });
+    await gpu.verify({ task: task(), workspace: ws, candidate });
+    // Three distinct toolchain fingerprints → all misses.
+    expect(execCalls.filter(c => c === 'make')).toHaveLength(3);
+
+    // Same fingerprint hits the cache.
+    await linux.verify({ task: task(), workspace: ws, candidate });
+    expect(execCalls.filter(c => c === 'make')).toHaveLength(3);
+  });
+
   it('does not cache when no resolver is configured', async () => {
     const execCalls: string[] = [];
     const svc = createVerificationService({ policy });

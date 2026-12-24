@@ -1,4 +1,4 @@
-import type { AgentOutcome } from '@ai-toolkit/platform-contracts';
+import type { AgentOutcome, AgentUsage } from '@ai-toolkit/platform-contracts';
 import type { AgentRole, PlanStep, PlanStepKind } from './types';
 
 /**
@@ -166,6 +166,8 @@ export interface AgentRunRecord {
   /** Model the step's agent run resolved to (routing evidence). */
   modelRef?: string;
   status: string;
+  /** Token/call/cost usage reported by the agent runtime (Phase 6 usage). */
+  usage?: AgentUsage;
 }
 
 /** Content of the `agent-runs` artifact: every step outcome of one plan

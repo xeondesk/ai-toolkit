@@ -209,6 +209,55 @@ describe('aitk CLI grammar parity', () => {
     );
   });
 
+  it('queries the architecture explorer via aitk architecture', async () => {
+    responder = (_req, res) => send(res, 200, { ok: true });
+
+    expect(
+      await runCli(['architecture', 'list', '--project', 'proj_1', '--json']),
+    ).toBe(0);
+    expect(requests.at(-1)!.method).toBe('GET');
+    expect(requests.at(-1)!.url).toBe('/v1/architecture?projectId=proj_1');
+
+    expect(
+      await runCli([
+        'architecture',
+        'graph',
+        '--project',
+        'proj_1',
+        '--repository',
+        'repo_arch',
+        '--json',
+      ]),
+    ).toBe(0);
+    expect(requests.at(-1)!.url).toBe(
+      '/v1/architecture/graph?projectId=proj_1&repositoryId=repo_arch',
+    );
+
+    expect(
+      await runCli([
+        'architecture',
+        'impact',
+        '--project',
+        'proj_1',
+        '--repository',
+        'repo_arch',
+        '--paths',
+        'src/a.ts,src/b.ts',
+        '--json',
+      ]),
+    ).toBe(0);
+    expect(requests.at(-1)!.url).toBe(
+      '/v1/architecture/impact?projectId=proj_1&repositoryId=repo_arch&paths=src%2Fa.ts%2Csrc%2Fb.ts',
+    );
+
+    await expect(runCli(['architecture', 'bogus'])).rejects.toThrow(
+      'unknown architecture subcommand',
+    );
+    await expect(runCli(['architecture', 'list'])).rejects.toThrow(
+      'missing required flag --project',
+    );
+  });
+
   it('publishes draft PRs only and maps approval approve/reject to decisions', async () => {
     responder = (_req, res) => send(res, 200, { ok: true });
     await expect(runCli(['pr', 'create', 'task_1'])).rejects.toThrow(
@@ -255,5 +304,115 @@ describe('aitk CLI grammar parity', () => {
       decidedBy: 'bob',
       reason: 'nope',
     });
+  });
+
+  it('manages project policies and reads usage and worker pools', async () => {
+    responder = (_req, res) => send(res, 200, { ok: true });
+
+    expect(await runCli(['--help'])).toBe(0);
+    const help = logs.join('\n');
+    for (const command of [
+      'aitk usage',
+      'aitk policy show',
+      'aitk policy set',
+      'aitk policy clear',
+      'aitk worker pools',
+    ]) {
+      expect(help).toContain(command);
+    }
+    requests = [];
+
+    expect(
+      await runCli(['policy', 'show', '--project', 'proj_1', '--json']),
+    ).toBe(0);
+    expect(requests[0]!.method).toBe('GET');
+    expect(requests[0]!.url).toBe('/v1/policies?projectId=proj_1');
+
+    expect(
+      await runCli([
+        'policy',
+        'set',
+        '--project',
+        'proj_1',
+        '--allowed-providers',
+        'openai, local',
+        '--allowed-network-policies',
+        'deny_by_default',
+        '--required-capabilities',
+        'os:linux,gpu',
+        '--require-approval',
+        '--max-task-cost-micros',
+        '5000',
+        '--max-task-deadline-seconds',
+        '120',
+        '--max-concurrent-tasks',
+        '2',
+        '--quota-window',
+        'day',
+        '--quota-max-tasks',
+        '10',
+        '--quota-max-compute-minutes',
+        '90',
+        '--quota-max-tokens',
+        '100000',
+        '--quota-max-model-spend-micros',
+        '50000',
+        '--by',
+        'alice',
+        '--json',
+      ]),
+    ).toBe(0);
+    expect(requests[1]!.method).toBe('PUT');
+    expect(requests[1]!.url).toBe('/v1/policies?projectId=proj_1');
+    expect(requests[1]!.body).toEqual({
+      allowedProviders: ['openai', 'local'],
+      allowedNetworkPolicies: ['deny_by_default'],
+      requiredWorkerCapabilities: ['os:linux', 'gpu'],
+      requirePublicationApproval: true,
+      maxTaskCostMicros: 5000,
+      maxTaskDeadlineSeconds: 120,
+      maxConcurrentTasks: 2,
+      quota: {
+        window: 'day',
+        maxTasks: 10,
+        maxComputeMinutes: 90,
+        maxTokens: 100000,
+        maxModelSpendMicros: 50000,
+      },
+      updatedBy: 'alice',
+    });
+
+    await expect(
+      runCli(['policy', 'set', '--project', 'proj_1']),
+    ).rejects.toThrow('policy set requires --file or policy flags');
+    await expect(
+      runCli(['policy', 'bogus', '--project', 'proj_1']),
+    ).rejects.toThrow('unknown policy subcommand');
+
+    const beforeClear = requests.length;
+    expect(
+      await runCli(['policy', 'clear', '--project', 'proj_1', '--json']),
+    ).toBe(0);
+    expect(requests[beforeClear]!.method).toBe('DELETE');
+    expect(requests[beforeClear]!.url).toBe('/v1/policies?projectId=proj_1');
+
+    expect(
+      await runCli([
+        'usage',
+        '--project',
+        'proj_1',
+        '--since',
+        '2026-06-01T00:00:00.000Z',
+        '--json',
+      ]),
+    ).toBe(0);
+    expect(requests.at(-1)!.url).toBe(
+      '/v1/usage?projectId=proj_1&since=2026-06-01T00%3A00%3A00.000Z',
+    );
+
+    expect(await runCli(['worker', 'pools', '--json'])).toBe(0);
+    expect(requests.at(-1)!.url).toBe('/v1/worker-pools');
+    expect(await runCli(['worker', 'status', '--json'])).toBe(0);
+    expect(requests.at(-1)!.url).toBe('/v1/workers');
   });
 });

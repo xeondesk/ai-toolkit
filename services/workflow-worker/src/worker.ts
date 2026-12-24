@@ -277,16 +277,45 @@ export function createWorkflowWorker(deps: WorkerDeps) {
   /** Resolves the ModelPort for one plan step: an explicit
    *  `PlanStep.modelRef` pin wins; otherwise the router picks among
    *  registered descriptors using the base request plus any per-role
-   *  hints from `WorkerDeps.roleRouteHints`. */
-  function modelForStep(step: PlanStep): {
+   *  hints from `WorkerDeps.roleRouteHints`. A project policy
+   *  `allowedProviders` allowlist is a hard privacy constraint: pinned
+   *  models outside it are rejected and router requests are intersected
+   *  with it (fail closed when nothing remains). */
+  function modelForStep(
+    step: PlanStep,
+    allowedProviders?: string[],
+  ): {
     model: ModelPort;
     modelRef: string;
   } {
+    const hint = deps.roleRouteHints?.[step.role];
+    const policyAllowed = allowedProviders?.map(p => p.toLowerCase());
+    const providerOf = (ref: string) => (ref.split(':')[0] ?? '').toLowerCase();
+    if (
+      policyAllowed &&
+      step.modelRef &&
+      !policyAllowed.includes(providerOf(step.modelRef))
+    ) {
+      throw new Error(
+        `model ${step.modelRef} provider is not allowed by project policy`,
+      );
+    }
+    let effectiveAllowed: string[] | undefined;
+    if (policyAllowed) {
+      effectiveAllowed = hint?.allowedProviders
+        ? hint.allowedProviders.filter(p =>
+            policyAllowed.includes(p.toLowerCase()),
+          )
+        : allowedProviders;
+    } else {
+      effectiveAllowed = hint?.allowedProviders;
+    }
     const modelRef =
       step.modelRef ??
       router.route({
         requiredCapabilities: ['text', 'tools'],
-        ...deps.roleRouteHints?.[step.role],
+        ...(hint ?? {}),
+        ...(effectiveAllowed ? { allowedProviders: effectiveAllowed } : {}),
       }).modelRef;
     const model = deps.models[modelRef];
     if (!model) throw new Error(`no ModelPort registered for ${modelRef}`);
@@ -330,6 +359,12 @@ export function createWorkflowWorker(deps: WorkerDeps) {
     const stored = await deps.controlPlane.getTask(taskId);
     if (!stored) throw new Error(`task ${taskId} not found`);
     const task = stored.task;
+    // Project policy provider allowlist (privacy boundary): applied to model
+    // routing for every step of this task. Missing policy = unrestricted.
+    const projectPolicy = await deps.controlPlane
+      .getProjectPolicy(task.projectId)
+      .catch(() => undefined);
+    const policyProviders = projectPolicy?.allowedProviders;
 
     // Crash-resume: a task found in an intermediate state continues from
     // that phase instead of restarting. Terminal states and
@@ -537,7 +572,10 @@ export function createWorkflowWorker(deps: WorkerDeps) {
           upstreamFor(step),
           { leaseId: lease.leaseId, fencingToken: lease.fencingToken },
         );
-        const { model: stepModel, modelRef: stepModelRef } = modelForStep(step);
+        const { model: stepModel, modelRef: stepModelRef } = modelForStep(
+          step,
+          policyProviders,
+        );
         const assignment: RoutedAssignment<PlanStepAgentInput> = {
           taskId: task.taskId,
           taskRunId: createId('run'),
@@ -719,6 +757,8 @@ export function createWorkflowWorker(deps: WorkerDeps) {
           const step = stepById.get(o.stepId);
           if (!step) continue;
           const done = completedSteps.get(o.stepId);
+          const usage =
+            o.outcome.status === 'completed' ? o.outcome.usage : undefined;
           runs.push({
             stepId: step.stepId,
             kind: step.kind,
@@ -726,6 +766,7 @@ export function createWorkflowWorker(deps: WorkerDeps) {
             agentRunId: done?.agentRunId,
             modelRef: done?.modelRef,
             status: o.outcome.status,
+            ...(usage ? { usage } : {}),
           });
           if (step.kind !== 'review') continue;
           const raw =

@@ -52,6 +52,7 @@ import { createOpenAI } from '@ai-toolkit/openai';
 import { createAnthropic } from '@ai-toolkit/anthropic';
 import type { LanguageModelV3 } from '@ai-toolkit/provider';
 import type { TaskSpec } from '@ai-toolkit/platform-contracts';
+import { detectLocalGpu, detectWorkerProfile } from './worker-profile';
 
 export interface WorkerEnv {
   [key: string]: string | undefined;
@@ -72,6 +73,10 @@ export interface WorkerComposition {
   workerId: string;
   /** Normalized capabilities advertised to the registry and capability scheduler. */
   capabilities: string[];
+  /** Worker pool derived from platform/GPU profile (e.g. `linux-cpu`, `linux-gpu`). */
+  pool: string;
+  /** Capabilities reserving this worker for tasks that explicitly require them. */
+  reservedFor: string[];
   /** True when DATABASE_URL-backed stores/engine/leases are in use. */
   durable: boolean;
   /** Active workspace isolation backend (container or git worktree). */
@@ -190,6 +195,7 @@ export async function createVerificationFromEnv(
   env: WorkerEnv = process.env,
   options: {
     cacheForTenant?: (tenantId: string) => CheckResultCache | undefined;
+    toolchainFingerprint?: Record<string, string>;
   } = {},
 ): Promise<VerificationService> {
   let signingKey: KeyObject | undefined;
@@ -203,10 +209,34 @@ export async function createVerificationFromEnv(
   const checks = env.AITK_VERIFICATION_CHECKS
     ? (JSON.parse(env.AITK_VERIFICATION_CHECKS) as CommandCheck[])
     : undefined;
+  // Cross-platform cache isolation: the service always includes OS/arch; the
+  // worker adds its Node version, isolation backend and any pinned toolchain
+  // identity (`AITK_TOOLCHAIN_FINGERPRINT` JSON object of strings).
+  let envFingerprint: Record<string, string> = {};
+  if (env.AITK_TOOLCHAIN_FINGERPRINT) {
+    const parsed: unknown = JSON.parse(env.AITK_TOOLCHAIN_FINGERPRINT);
+    if (
+      !parsed ||
+      typeof parsed !== 'object' ||
+      Array.isArray(parsed) ||
+      Object.values(parsed).some(v => typeof v !== 'string')
+    ) {
+      throw new Error(
+        'AITK_TOOLCHAIN_FINGERPRINT must be a JSON object of string values',
+      );
+    }
+    envFingerprint = parsed as Record<string, string>;
+  }
+  const toolchainFingerprint = {
+    node: process.versions.node,
+    ...envFingerprint,
+    ...options.toolchainFingerprint,
+  };
   return createVerificationService({
     verifierIdentity: env.AITK_VERIFICATION_IDENTITY ?? 'workflow-worker',
     signingKey,
     cacheForTenant: options.cacheForTenant,
+    toolchainFingerprint,
     policy:
       checks || env.AITK_VERIFICATION_POLICY_VERSION
         ? {
@@ -341,10 +371,13 @@ export async function createWorkerFromEnv(
     }
   }
 
-  const verification = await createVerificationFromEnv(env, { cacheForTenant });
   const repositoryPathFor = repositoryPathForFromEnv(env);
   const { backend: workspaceBackend, isolation } =
     createWorkspaceBackendFromEnv(env);
+  const verification = await createVerificationFromEnv(env, {
+    cacheForTenant,
+    toolchainFingerprint: { isolation },
+  });
 
   // Test-only crash injection (OPEN-ISSUES #4): AITK_CRASH_AT names a
   // deterministic execution point; the worker SIGKILLs itself on first hit
@@ -421,18 +454,18 @@ export async function createWorkerFromEnv(
 
   const worker = createWorkflowWorker(workerDeps);
 
-  // Worker identity (blueprint `05` §3): register capabilities + version in
-  // the shared registry, then heartbeat before the TTL expires. The poller
-  // claims only tasks whose required capabilities this worker advertised.
+  // Worker identity (blueprint `05` §2–3, roadmap Phase 5): advertise the
+  // platform/arch/GPU capability profile in the shared registry, then
+  // heartbeat before the TTL expires. The poller claims only tasks whose
+  // required capabilities this worker satisfies; specialized pools (GPU,
+  // macOS, Windows) are reserved for tasks that explicitly require them.
+  const gpuInfo = await detectLocalGpu(env);
+  const profile = detectWorkerProfile(env, { isolation, gpu: gpuInfo });
   const registered = await controlPlane.registerWorker({
     workerId,
-    capabilities: env.AITK_WORKER_CAPABILITIES
-      ? env.AITK_WORKER_CAPABILITIES.split(',')
-          .map(c => c.trim())
-          .filter(Boolean)
-      : [],
+    capabilities: profile.capabilities,
     version: workerVersion,
-    metadata: { pid: String(process.pid) },
+    metadata: { ...profile.metadata, pid: String(process.pid) },
     ttlMs: workerTtlMs,
   });
   const capabilities = registered.capabilities;
@@ -443,7 +476,7 @@ export async function createWorkerFromEnv(
   }, heartbeatIntervalMs);
   heartbeatTimer.unref?.();
   log.info(
-    `registered ${workerId}` +
+    `registered ${workerId} in pool ${profile.pool}` +
       (capabilities.length > 0 ? ` (${capabilities.join(', ')})` : ''),
   );
 
@@ -456,9 +489,11 @@ export async function createWorkerFromEnv(
     concurrency: env.AITK_WORKER_CONCURRENCY
       ? Number(env.AITK_WORKER_CONCURRENCY)
       : undefined,
-    // Capability scheduling: comma-separated worker capabilities
-    // (e.g. AITK_WORKER_CAPABILITIES=linux,gpu). Unset = accept all tasks.
-    capabilities: env.AITK_WORKER_CAPABILITIES ? capabilities : undefined,
+    // Capability + pool scheduling: the worker only claims tasks whose
+    // requiredCapabilities it satisfies; reserved pools only take tasks that
+    // explicitly require them (AITK_WORKER_ACCEPT_GENERAL=1 opts out).
+    capabilities,
+    reservedFor: profile.reservedFor,
     onError: (taskId, error) =>
       log.warn(`task ${taskId} failed: ${String(error)}`),
   });
@@ -472,6 +507,8 @@ export async function createWorkerFromEnv(
     poller,
     workerId,
     capabilities,
+    pool: profile.pool,
+    reservedFor: profile.reservedFor,
     durable,
     isolation,
     async close() {

@@ -76,6 +76,12 @@ export interface VerificationServiceOptions {
    * bypass caching for that tenant.
    */
   cacheForTenant?: (tenantId: string) => CheckResultCache | undefined;
+  /**
+   * Extra toolchain identity merged into every cache key (e.g. isolation
+   * backend, node version, pinned tool versions). OS and architecture are
+   * always included so Linux/macOS/Windows workers never share results.
+   */
+  toolchainFingerprint?: Record<string, string>;
   now?: () => Date;
 }
 
@@ -192,6 +198,15 @@ export function createVerificationService(
 
     // 3. Configured command checks, bound to this exact tree.
     const cache = options.cacheForTenant?.(task.projectId);
+    // Toolchain fingerprint: cache keys include the OS/arch executing the
+    // check plus any caller-supplied toolchain identity so cross-platform
+    // workers (Linux/macOS/Windows/GPU) never reuse each other's results.
+    const toolchainFingerprint: Record<string, string> = {
+      policyVersion: policy.policyVersion,
+      os: process.platform,
+      arch: process.arch,
+      ...(options.toolchainFingerprint ?? {}),
+    };
     for (const check of policy.checks) {
       const tool = check.tool ?? 'shell';
       const toolVersion = check.toolVersion ?? '1.0';
@@ -199,7 +214,7 @@ export function createVerificationService(
         check.cacheable && cache
           ? {
               namespace: 'verification-check',
-              toolchain: { policyVersion: policy.policyVersion },
+              toolchain: toolchainFingerprint,
               inputs: {
                 treeSha: recomputed.treeSha,
                 command: check.command,

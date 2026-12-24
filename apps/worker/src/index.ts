@@ -32,6 +32,8 @@ async function main(): Promise<void> {
   };
   process.on('SIGINT', () => void shutdown('SIGINT'));
   process.on('SIGTERM', () => void shutdown('SIGTERM'));
+  // Windows consoles emit SIGBREAK (Ctrl+Break) rather than SIGTERM.
+  process.on('SIGBREAK', () => void shutdown('SIGBREAK'));
 }
 
 void main().catch(error => {

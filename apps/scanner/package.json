@@ -36,6 +36,7 @@
   },
   "dependencies": {
     "@ai-toolkit/control-plane": "workspace:*",
+    "@ai-toolkit/platform-architecture-graph": "workspace:*",
     "@ai-toolkit/platform-contracts": "workspace:*",
     "@ai-toolkit/platform-intelligence": "workspace:*",
     "@ai-toolkit/platform-object-store": "workspace:*",
