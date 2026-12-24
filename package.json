@@ -47,7 +47,9 @@
     "arch:deps": "node tools/scripts/check-dependency-direction.mjs",
     "arch:capabilities": "node tools/scripts/generate-capability-matrix.mjs",
     "arch:capabilities:check": "node tools/scripts/generate-capability-matrix.mjs --check",
-    "arch:validate": "pnpm arch:deps && pnpm arch:capabilities:check && pnpm validate-structure",
+    "docs:packages": "node tools/scripts/generate-package-docs.mjs",
+    "docs:packages:check": "node tools/scripts/generate-package-docs.mjs --check",
+    "arch:validate": "pnpm arch:deps && pnpm arch:capabilities:check && pnpm docs:packages:check && pnpm validate-structure",
     "arch:inspect": "node tools/scripts/arch-inspect.mjs",
     "find-package": "node tools/scripts/find-package.mjs",
     "arch:platform": "node tools/scripts/check-platform-registry.mjs"

@@ -74,6 +74,42 @@ The gateway resolves which provider to use based on the requested capability:
 4. **Load balancing**: Distribute requests across available providers for the capability
 5. **Fallback**: If the selected provider fails, try the next provider in the fallback chain
 
+### Implemented capability routing (`@ai-toolkit/gateway-router`)
+
+`resolveCapabilityRoute(request, policy, catalog)` implements rules 1–3 and 5
+against the `@ai-toolkit/capabilities` catalog. It is pure and fail-closed:
+
+```ts
+const decision = resolveCapabilityRoute(
+  { capability: 'chat', requirements: { requireToolCalling: true } },
+  {
+    allowedProviders: ['openai', 'anthropic'],
+    deniedProviders: ['perplexity'],
+    maxPricingTier: 'standard',
+    preference: 'cheapest',
+    retryBudget: 3,
+    maxCandidates: 3,
+  },
+  createDefaultModelCatalog(),
+);
+// decision === undefined => unroutable (do not fall through to a provider)
+```
+
+- **Policy scope**: `allowedProviders`, `deniedProviders`, `requireStreaming`,
+  `requireToolCalling`, `requireStructuredOutput`, `minContextWindow`,
+  `maxPricingTier`, `requirePricing`, `preference` (`ordered` | `cheapest` |
+  `largest-context` | `highest-tier`), `retryBudget`, `maxCandidates`.
+- **Request requirements only tighten policy**: booleans OR together, context
+  windows take the larger bound, pricing tiers take the stricter tier, and a
+  preferred `provider` intersects the allowlist.
+- **Explicit models are verified**: `modelId` must exist in the catalog and
+  satisfy the merged requirements; unknown models or capability/policy
+  mismatches return `undefined` instead of bypassing policy.
+- **Deterministic**: equal ranks fall back to model ID ordering, and each
+  candidate carries the provider/model route the executor fails over through.
+
+Covered by `packages/gateway/router/src/capability-routing.test.ts`.
+
 ## 4. Model Resolution Rules
 
 1. **Client-specified model**: `model: "openai/gpt-4o"` → route to OpenAI's gpt-4o

@@ -76,7 +76,7 @@ Turn the AI TOOLKIT monorepo into a coherent platform architecture with explicit
 - [x] Make the capability matrix machine-generated from provider source, not a manual table — outputs `build/capability-matrix.json`, validated by `pnpm arch:capabilities:check`
 - [x] Define `ModelCapabilityDescriptor` entries for all 12 capability categories (chat, vision, embedding, speech, audio, reasoning, image, video, reranker, moderation, ocr, translation) — `ModelCapability` type already in `@ai-toolkit/capabilities`
 - [x] Ensure `@ai-toolkit/capabilities` is the single source of truth for capability declarations — `model-capabilities.md` now references generated output
-- [ ] Add per-model detail (context window, pricing tier, streaming support, tool calling, structured output) to capability descriptors
+- [x] Add per-model detail (context window, pricing tier, streaming support, tool calling, structured output) to capability descriptors — `ModelCapabilityDescriptor` entries carry `contextWindow`, `streaming`, `toolCalling`, `structuredOutput`, and `pricing` (unit, currency, `tier`); list prices live in `DEFAULT_MODEL_PRICING` and are attached to `DEFAULT_MODEL_DESCRIPTORS` in `@ai-toolkit/capabilities`. `selectModels`/`modelRejectionReasons`/`estimateModelCost` make the metadata queryable for routing
 - [x] Verify that each of the 41 provider packages exports its capability metadata in a discoverable, queryable format — 43 providers detected
 - [x] Add `arch:capabilities` and `arch:capabilities:check` scripts to package.json
 
@@ -92,7 +92,7 @@ Turn the AI TOOLKIT monorepo into a coherent platform architecture with explicit
   - Usage metadata reporting (tokens)
 - [x] Add conformance tests to `@ai-toolkit/provider/src/conformance/` that every provider package should be able to run
 - [x] Run the conformance suite against at least 5 provider packages as a pilot (openai, anthropic, google, azure, amazon-bedrock) — **pilot results**: OpenAI 7/7 pass, Anthropic 4/4 pass, Google 6/7 pass (1 skipped: batch embedding), Azure 7/7 pass
-- [ ] Document any provider-specific deviations from the conformance contract
+- [x] Document any provider-specific deviations from the conformance contract — `architecture/PROVIDER_CONFORMANCE.md` (contract checks, verified pilot results, Anthropic/Google/Azure/Bedrock deviations, suite-level gaps)
 - [x] Add conformance pass/fail status to the capability matrix (via `build/capability-matrix.json`)
 
 **Exit criteria**:
@@ -212,9 +212,9 @@ These must all pass before architecture work is considered complete:
 - [x] Every package has a precise architectural role (no package belongs to two layers) — 6-layer model in PACKAGE_INVENTORY.md + DEPENDENCY_RULES.md
 - [x] Dependency direction is enforced in CI (not just documented) — `pnpm arch:deps` + `pnpm arch:validate`
 - [x] Provider implementations pass a conformance suite — conformance test suite in `@ai-toolkit/provider/src/conformance/`
-- [ ] Gateway decisions are capability-driven and policy-aware
+- [x] Gateway decisions are capability-driven and policy-aware — `resolveCapabilityRoute` (`@ai-toolkit/gateway-router`) selects from the capability catalog with policy-enforced provider allow/deny lists, feature flags, context window, pricing tier, and ranking; explicit models are validated against the catalog and policy (fail closed). Covered by `packages/gateway/router/src/capability-routing.test.ts`
 - [x] Requests can be traced across runtime, gateway, and provider boundaries — task trace root propagates through control-plane events, worker agent assignments, agent-runtime model/tool spans, and the model adapter's provider request `traceparent` header (forwarded by SDK/gateway providers); `getTaskTrace` reconstructs the full tree
-- [ ] Docs are generated from authoritative package metadata
+- [x] Docs are generated from authoritative package metadata — `pnpm docs:packages` (`tools/scripts/generate-package-docs.mjs`) generates `architecture/PACKAGE_REFERENCE.md` and `content/docs/07-reference/06-package-catalog.mdx` from workspace manifests, `build/capability-matrix.json`, and conformance pilot presence; `pnpm docs:packages:check` is wired into `pnpm arch:validate`
 - [x] All packages have `stability` and `owners` metadata in `package.json` (ADR-007) — enforced by `validate-structure.mjs`
 - [x] Runtime-neutral packages (`core`, `validation`) have no Node builtin imports (ADR-004, ADR-008) — enforced by `validate-structure.mjs`
 - [x] All published packages have `types`, `import`, `require`, `default` export conditions (ADR-006) — enforced by `validate-structure.mjs`

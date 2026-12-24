@@ -393,6 +393,21 @@ planId, repairCycle, stepId)`), the agent runtime creates child spans for
   replans receive a `PlanContext` (`repairCycle`, `reviewFindings`,
   `failedChecks`) built from reviewer dispositions and non-passed
   verification checks — recovered from artifacts/memo on resume.
+- AI SDK capability metadata, policy routing, and generated docs:
+  `@ai-toolkit/capabilities` descriptors carry per-model `contextWindow`,
+  `streaming`, `toolCalling`, `structuredOutput`, and `pricing` (unit/currency/
+  `tier`); list prices live in `DEFAULT_MODEL_PRICING`. `selectModels` /
+  `modelRejectionReasons` / `estimateModelCost` filter and rank a
+  `ModelCatalog` by requirements. `resolveCapabilityRoute(request, policy,
+catalog)` (`@ai-toolkit/gateway-router`) is the capability-driven,
+  policy-aware routing entry point (provider allow/deny lists, feature flags,
+  min context, max pricing tier, preference, deterministic candidates; explicit
+  models validated against policy, fail closed). `pnpm docs:packages` generates
+  `architecture/PACKAGE_REFERENCE.md` and
+  `content/docs/07-reference/06-package-catalog.mdx` from workspace manifests +
+  `build/capability-matrix.json`; `pnpm docs:packages:check` runs inside
+  `pnpm arch:validate`. Conformance pilot results and provider deviations live
+  in `architecture/PROVIDER_CONFORMANCE.md`.
 - Known platform gaps are tracked in `architecture/OPEN-ISSUES.md` (crash-resume
   of intermediate task states, live eval baseline, MinIO verification, C10
   process-crash test, general outbox). GitHub issues are disabled on the

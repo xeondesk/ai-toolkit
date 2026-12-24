@@ -11,6 +11,9 @@
       "path": "../../ai/core"
     },
     {
+      "path": "../../foundation/capabilities"
+    },
+    {
       "path": "../../context/core"
     },
     {
