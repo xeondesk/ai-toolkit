@@ -1,0 +1,259 @@
+import {
+  createServer,
+  type IncomingMessage,
+  type ServerResponse,
+} from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { runCli } from './index';
+
+interface RecordedRequest {
+  method: string;
+  url: string;
+  body: unknown;
+  authorization?: string;
+}
+
+type Responder = (
+  req: IncomingMessage,
+  res: ServerResponse,
+  body: string,
+  record: RecordedRequest,
+) => void;
+
+let requests: RecordedRequest[] = [];
+let responder: Responder;
+let server: ReturnType<typeof createServer>;
+let url: string;
+let logs: string[];
+const previousUrl = process.env.AITK_API_URL;
+const previousToken = process.env.AITK_API_TOKEN;
+
+beforeEach(async () => {
+  requests = [];
+  logs = [];
+  responder = (_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end('{}');
+  };
+  server = createServer((req, res) => {
+    let raw = '';
+    req.on('data', chunk => (raw += chunk));
+    req.on('end', () => {
+      const record: RecordedRequest = {
+        method: req.method ?? '',
+        url: req.url ?? '',
+        body: raw ? JSON.parse(raw) : undefined,
+        authorization: req.headers.authorization,
+      };
+      requests.push(record);
+      responder(req, res, raw, record);
+    });
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  process.env.AITK_API_URL = url;
+  process.env.AITK_API_TOKEN = 'test-token';
+  vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => {
+    logs.push(args.map(String).join(' '));
+  });
+});
+
+afterEach(async () => {
+  vi.restoreAllMocks();
+  if (previousUrl === undefined) delete process.env.AITK_API_URL;
+  else process.env.AITK_API_URL = previousUrl;
+  if (previousToken === undefined) delete process.env.AITK_API_TOKEN;
+  else process.env.AITK_API_TOKEN = previousToken;
+  await new Promise<void>((resolve, reject) =>
+    server.close(err => (err ? reject(err) : resolve())),
+  );
+});
+
+function send(res: ServerResponse, status: number, data: unknown): void {
+  res.writeHead(status, { 'content-type': 'application/json' });
+  res.end(JSON.stringify(data));
+}
+
+describe('aitk CLI grammar parity', () => {
+  it('documents the blueprint grammar in --help', async () => {
+    expect(await runCli(['--help'])).toBe(0);
+    const help = logs.join('\n');
+    for (const command of [
+      'aitk task logs',
+      'aitk artifact inspect',
+      'aitk verify',
+      'aitk review',
+      'aitk pr create',
+      'aitk approvals approve',
+      'aitk worker status',
+    ]) {
+      expect(help).toContain(command);
+    }
+  });
+
+  it('inspects a single artifact via the artifact-detail endpoint', async () => {
+    responder = (_req, res) =>
+      send(res, 200, {
+        artifact: {
+          artifactId: 'art_1',
+          taskId: 'task_1',
+          kind: 'verification-manifest',
+          content: '{"verification":{"status":"verified"}}',
+        },
+      });
+    expect(
+      await runCli([
+        'artifact',
+        'inspect',
+        'art_1',
+        '--task',
+        'task_1',
+        '--json',
+      ]),
+    ).toBe(0);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]!.method).toBe('GET');
+    expect(requests[0]!.url).toBe('/v1/tasks/task_1/artifacts/art_1');
+    expect(requests[0]!.authorization).toBe('Bearer test-token');
+    expect(JSON.parse(logs.join('\n'))).toMatchObject({
+      artifact: { artifactId: 'art_1' },
+    });
+  });
+
+  it('resolves verification and review evidence through the detail endpoint', async () => {
+    const manifest = { verification: { status: 'verified' } };
+    const review = { disposition: 'approve', reviewerRole: 'reviewer' };
+    responder = (req, res) => {
+      if (req.url === '/v1/tasks/task_1/artifacts') {
+        return send(res, 200, {
+          artifacts: [
+            { artifactId: 'art_old', kind: 'verification-manifest' },
+            { artifactId: 'art_manifest', kind: 'verification-manifest' },
+            { artifactId: 'art_review', kind: 'agent-review' },
+          ],
+        });
+      }
+      if (req.url === '/v1/tasks/task_1/artifacts/art_manifest') {
+        return send(res, 200, {
+          artifact: {
+            artifactId: 'art_manifest',
+            kind: 'verification-manifest',
+            content: JSON.stringify(manifest),
+          },
+        });
+      }
+      if (req.url === '/v1/tasks/task_1/artifacts/art_review') {
+        return send(res, 200, {
+          artifact: {
+            artifactId: 'art_review',
+            kind: 'agent-review',
+            content: JSON.stringify(review),
+          },
+        });
+      }
+      return send(res, 404, { error: { message: 'not found' } });
+    };
+
+    expect(await runCli(['verify', 'task_1', '--json'])).toBe(0);
+    expect(JSON.parse(logs.join('\n'))).toEqual(manifest);
+    logs = [];
+
+    expect(await runCli(['review', 'task_1', '--json'])).toBe(0);
+    expect(JSON.parse(logs.join('\n'))).toEqual(review);
+    expect(requests.map(r => r.url)).toContain(
+      '/v1/tasks/task_1/artifacts/art_manifest',
+    );
+    expect(requests.map(r => r.url)).toContain(
+      '/v1/tasks/task_1/artifacts/art_review',
+    );
+  });
+
+  it('streams task events with --follow until the stream ends', async () => {
+    responder = (_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.write(
+        'event: task.submitted\ndata: {"eventType":"task.submitted"}\n\n',
+      );
+      res.write(': ping\n\n');
+      res.write('event: end\ndata: {}\n\n');
+      res.end();
+    };
+    expect(await runCli(['task', 'logs', 'task_1', '--follow'])).toBe(0);
+    expect(requests[0]!.url).toBe('/v1/tasks/task_1/events/stream');
+    expect(logs).toEqual(['{"eventType":"task.submitted"}']);
+  });
+
+  it('prints the worker inventory via aitk worker status', async () => {
+    responder = (_req, res) =>
+      send(res, 200, {
+        workers: [
+          {
+            workerId: 'worker_1',
+            capabilities: ['linux'],
+            state: 'active',
+            health: 'online',
+          },
+        ],
+      });
+    expect(await runCli(['worker', 'status', '--json'])).toBe(0);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]!.method).toBe('GET');
+    expect(requests[0]!.url).toBe('/v1/workers');
+    expect(requests[0]!.authorization).toBe('Bearer test-token');
+    expect(JSON.parse(logs.join('\n'))).toMatchObject({
+      workers: [{ workerId: 'worker_1', health: 'online' }],
+    });
+    await expect(runCli(['worker', 'bogus'])).rejects.toThrow(
+      'unknown worker subcommand',
+    );
+  });
+
+  it('publishes draft PRs only and maps approval approve/reject to decisions', async () => {
+    responder = (_req, res) => send(res, 200, { ok: true });
+    await expect(runCli(['pr', 'create', 'task_1'])).rejects.toThrow(
+      'requires --draft',
+    );
+    expect(requests).toHaveLength(0);
+
+    expect(await runCli(['pr', 'create', 'task_1', '--draft', '--json'])).toBe(
+      0,
+    );
+    expect(requests[0]!.url).toBe('/v1/tasks/task_1/publish');
+    expect(requests[0]!.method).toBe('POST');
+
+    expect(
+      await runCli([
+        'approvals',
+        'approve',
+        'apr_1',
+        '--by',
+        'alice',
+        '--json',
+      ]),
+    ).toBe(0);
+    expect(requests[1]!.url).toBe('/v1/approval-requests/apr_1/decision');
+    expect(requests[1]!.body).toMatchObject({
+      decision: 'approved',
+      decidedBy: 'alice',
+    });
+
+    expect(
+      await runCli([
+        'approvals',
+        'reject',
+        'apr_1',
+        '--by',
+        'bob',
+        '--reason',
+        'nope',
+        '--json',
+      ]),
+    ).toBe(0);
+    expect(requests[2]!.body).toMatchObject({
+      decision: 'rejected',
+      decidedBy: 'bob',
+      reason: 'nope',
+    });
+  });
+});
