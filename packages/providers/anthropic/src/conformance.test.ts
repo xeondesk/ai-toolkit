@@ -39,6 +39,10 @@ describe('Anthropic provider conformance', () => {
     {
       languageModel: {
         model: () => provider.chat('claude-3-5-sonnet-20241022'),
+        withFetch: fetch =>
+          createAnthropic({ apiKey: 'test-api-key', fetch }).chat(
+            'claude-3-5-sonnet-20241022',
+          ),
         supportsStreaming: true,
         supportsToolCalling: true,
         supportsUsage: true,

@@ -12,7 +12,8 @@ export class NoSuchModelError extends AITOOLKITError {
     | 'imageModel'
     | 'transcriptionModel'
     | 'speechModel'
-    | 'rerankingModel';
+    | 'rerankingModel'
+    | 'videoModel';
 
   constructor({
     errorName = name,
@@ -28,7 +29,8 @@ export class NoSuchModelError extends AITOOLKITError {
       | 'imageModel'
       | 'transcriptionModel'
       | 'speechModel'
-      | 'rerankingModel';
+      | 'rerankingModel'
+      | 'videoModel';
     message?: string;
   }) {
     super({ name: errorName, message });

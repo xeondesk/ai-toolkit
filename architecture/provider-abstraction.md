@@ -193,3 +193,32 @@ classDiagram
     generateVideo ..> VideoModelV3 : uses
     FalVideoModel ..|> VideoModelV3 : implements
 ```
+
+## Provider Lifecycle
+
+Every provider implements the same lifecycle contract, defined in
+`packages/foundation/provider/src/lifecycle/` and exported from
+`@ai-toolkit/provider`:
+
+| Stage            | Lifecycle API                                                    | Responsibility                                                                                                                                                                                                                                                        |
+| ---------------- | ---------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Discovery        | `ProviderLifecycleDescriptor.models`, `createProviderRegistry`   | Declares the provider id and the models exposed per capability (`language`, `embedding`, `image`, `speech`, `transcription`, `reranking`, `video`); the registry queries models by provider/capability and throws `NoSuchModelError` for unknown models (fail closed) |
+| Auth             | `resolveProviderAuth`, `lifecycle.resolveAuth`                   | Resolves credentials from ordered `alternatives` (env var groups). Fail closed: throws `ProviderAuthenticationError` listing only the env var names that were checked, never credential values                                                                        |
+| Request mapping  | `createProviderRequestHeaders`, `lifecycle.createRequestHeaders` | Merges caller headers, then auth + static headers, `traceparent`, and the telemetry user-agent suffix; auth and trace headers are lifecycle-owned and cannot be overridden by caller headers                                                                          |
+| Response mapping | V3 model result normalization                                    | Implemented by each provider model (`LanguageModelV3`, `EmbeddingModelV3`, ...)                                                                                                                                                                                       |
+| Streaming        | `instrumentProviderModel`                                        | Wraps `doStream` streams to emit `stream_start`/`stream_end` telemetry while preserving pull-based backpressure                                                                                                                                                       |
+| Telemetry        | `ProviderTelemetrySink`                                          | `request` → `response` / `error` events with `providerId`, `modelId`, `capability`, `durationMs`, `traceparent`, status code, and error classification; a failing sink never breaks a provider call                                                                   |
+| Error handling   | `classifyProviderError`, optional `descriptor.mapError`          | Normalizes failures into stable categories (`authentication`, `configuration`, `rate_limit`, `invalid_request`, `invalid_response`, `timeout`, `conflict`, `server`, `network`, `aborted`, `unknown`) with a `retryable` flag                                         |
+
+Pilot lifecycle descriptors live beside the providers and are exported from
+each package (`openaiLifecycle`, `anthropicLifecycle`,
+`amazonBedrockLifecycle`). Each one is verified by
+`runProviderLifecycleConformanceTests(descriptor)` from
+`@ai-toolkit/provider/conformance` (discovery metadata, fail-closed auth,
+request header mapping, error normalization, registry resolution).
+
+Error instances register their cross-version markers in the `AITOOLKITError`
+constructor (`Symbol.for('vercel.ai.error')` and the per-class marker), so
+`APICallError.isInstance`, `ProviderAuthenticationError.isInstance`, and the
+other `isInstance` checks work across package boundaries. `NoSuchModelError`
+accepts `videoModel` as a model type.

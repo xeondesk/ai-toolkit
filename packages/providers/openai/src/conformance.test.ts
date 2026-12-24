@@ -71,6 +71,8 @@ describe('OpenAI provider conformance', () => {
     {
       languageModel: {
         model: () => provider.chat('gpt-3.5-turbo'),
+        withFetch: fetch =>
+          createOpenAI({ apiKey: 'test-api-key', fetch }).chat('gpt-3.5-turbo'),
         supportsStreaming: true,
         supportsToolCalling: true,
         supportsUsage: true,

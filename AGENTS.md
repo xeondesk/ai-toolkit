@@ -408,6 +408,20 @@ catalog)` (`@ai-toolkit/gateway-router`) is the capability-driven,
   `build/capability-matrix.json`; `pnpm docs:packages:check` runs inside
   `pnpm arch:validate`. Conformance pilot results and provider deviations live
   in `architecture/PROVIDER_CONFORMANCE.md`.
+- Provider lifecycle + conformance (Phase 3): `@ai-toolkit/provider` exports the
+  standard lifecycle (`createProviderLifecycle`, `createProviderRegistry`,
+  `resolveProviderAuth`, `createProviderRequestHeaders`,
+  `classifyProviderError`, `instrumentProviderModel`,
+  `ProviderAuthenticationError`) — fail-closed auth from env-var alternatives,
+  auth/trace/user-agent header mapping, `do*` telemetry events, and normalized
+  error categories with retryability. Pilot descriptors `openaiLifecycle`,
+  `anthropicLifecycle`, `amazonBedrockLifecycle` are verified by
+  `runProviderLifecycleConformanceTests` (`@ai-toolkit/provider/conformance`).
+  The conformance suite now runs typed auth/rate-limit/abort checks through
+  each provider's `withFetch` hook, generates speech/transcription/reranking/
+  video checks, and includes an Amazon Bedrock pilot. `AITOOLKITError` registers
+  its marker symbols so `isInstance` works across packages. Details:
+  `architecture/provider-abstraction.md`, `architecture/PROVIDER_CONFORMANCE.md`.
 - Known platform gaps are tracked in `architecture/OPEN-ISSUES.md` (crash-resume
   of intermediate task states, live eval baseline, MinIO verification, C10
   process-crash test, general outbox). GitHub issues are disabled on the

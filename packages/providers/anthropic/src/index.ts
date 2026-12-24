@@ -7,4 +7,5 @@ export type {
 } from './anthropic-provider';
 export { anthropic, createAnthropic } from './anthropic-provider';
 export { forwardAnthropicContainerIdFromLastStep } from './forward-anthropic-container-id-from-last-step';
+export { anthropicLifecycle } from './lifecycle';
 export { VERSION } from './version';

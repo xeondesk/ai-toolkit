@@ -36,6 +36,12 @@ export class AITOOLKITError extends Error {
 
     this.name = name;
     this.cause = cause;
+
+    // Register the cross-version markers that `isInstance`/`hasMarker` check.
+    Object.defineProperty(this, _symbol, { value: true });
+    Object.defineProperty(this, Symbol.for(`vercel.ai.error.${name}`), {
+      value: true,
+    });
   }
 
   /**

@@ -257,5 +257,5 @@ The following packages from `packages/providers/` were not individually inspecte
 - [x] Resolve cross-cutting dependency concerns (gateway moved to core; valibot reclassified as Runtime)
 - [x] Assign each package a definitive layer from the schema above
 - [x] Feed this inventory into the dependency-direction validation tool (Phase 1)
-- [ ] Review packages missing stability/owners and update `package.json`
+- [x] Review packages missing stability/owners and update `package.json` — every workspace package is checked by `validate-structure.mjs` (ADR-007 `stability` + `owners` required, wired into `pnpm arch:validate`)
 - [ ] Feed capability declarations into the provider conformance suite (Phase 2)
