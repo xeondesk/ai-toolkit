@@ -41,3 +41,10 @@ export {
 } from './routing';
 export type { FailureKind } from './failure';
 export { classifyFailure } from './failure';
+export type {
+  CapabilityRequirementOverrides,
+  CapabilityRouteDecision,
+  CapabilityRouteRequest,
+  CapabilityRoutingPolicy,
+} from './capability-routing';
+export { resolveCapabilityRoute } from './capability-routing';

@@ -1441,6 +1441,9 @@ importers:
       '@ai-toolkit/ai':
         specifier: workspace:*
         version: link:../../ai/core
+      '@ai-toolkit/capabilities':
+        specifier: workspace:*
+        version: link:../../foundation/capabilities
       '@ai-toolkit/context':
         specifier: workspace:*
         version: link:../../context/core

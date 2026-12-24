@@ -31,7 +31,20 @@ The repository has **133 packages**. The real platform (AI core, 43 providers, g
 - **Slice 5 memory/context/observability/gateway — done (in-memory baseline):** memory/context packages provide validated stores, token-budget windowing, deterministic compression/summarization, routing, runtime context tracking, and semantic/episodic/long-term memory primitives. Observability telemetry/logging/metrics/tracing/replay/cost engines record and query real in-memory data (cost pricing module retained). Gateway load balancer routes across registered endpoints (round-robin/least-connections) instead of being an empty registry.
 - **Slice 6 AI expansion — baseline done:** `@ai-toolkit/ai-generation`, `@ai-toolkit/ai-multimodal`, `@ai-toolkit/ai-reasoning`, and `@ai-toolkit/ai-structured` are validated registries that delegate to registered implementations and throw on missing providers (no fabricated outputs).
 - **Capabilities metadata (started):** `@ai-toolkit/capabilities` now includes `DEFAULT_PROVIDER_CAPABILITIES`, curated `DEFAULT_MODEL_DESCRIPTORS`, `createDefaultModelCatalog()`, and `registerModelDescriptors()` so model catalogs have real registered descriptors and queryable provider/model capability data (baseline; expand per-model coverage over time).
-- **Still open / follow-ups:** `@ai-toolkit/foundation/platform` and `packages/testing/test-server` remain private. The in-memory implementations are production-safe baselines but several domains still need durable/external adapters (vector DBs, persistent memory/storage backends, real sandbox backends, model-backed summarization/embeddings/rerankers, OTEL exporters) and docs/metadata follow-ups from §5/§6 remain (full per-model descriptor coverage, provider conformance deviation docs, lifecycle standardization, canonical Run model/traceability, docs generated from package metadata).
+- **Slice 6 capability metadata + docs — done:** `@ai-toolkit/capabilities`
+  descriptors now carry per-model context window, streaming/tool-calling/
+  structured-output flags, and pricing (`DEFAULT_MODEL_PRICING` with a pricing
+  `tier`), with `selectModels`/`modelRejectionReasons`/`estimateModelCost` for
+  requirement-based selection. `@ai-toolkit/gateway-router` adds
+  `resolveCapabilityRoute` (capability-driven, policy-aware routing, fail
+  closed; covered by `capability-routing.test.ts`).
+  `architecture/PROVIDER_CONFORMANCE.md` documents the conformance contract,
+  verified pilot results, and provider deviations. `pnpm docs:packages`
+  generates `architecture/PACKAGE_REFERENCE.md` +
+  `content/docs/07-reference/06-package-catalog.mdx` from workspace manifests
+  and the capability matrix (`pnpm docs:packages:check` is in
+  `pnpm arch:validate`).
+- **Still open / follow-ups:** `@ai-toolkit/foundation/platform` and `packages/testing/test-server` remain private. The in-memory implementations are production-safe baselines but several domains still need durable/external adapters (vector DBs, persistent memory/storage backends, real sandbox backends, model-backed summarization/embeddings/rerankers, OTEL exporters). Provider lifecycle standardization (discovery, auth, request/response mapping, streaming, telemetry, errors) and the Amazon Bedrock conformance pilot remain open.
 
 `FUTURE_DOMAINS.md` marks all waves "✅ Implemented". That is true only at the **interface/export** level: the types exist and are wired into the workspace and `tsconfig`, but the runtime behavior does not. `architecture/IMPLEMENTATION_CHECKLIST.md` also still has 4 unchecked phase items and 3 unchecked quality gates (see §5).
 
